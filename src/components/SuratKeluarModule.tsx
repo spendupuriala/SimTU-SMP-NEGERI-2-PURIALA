@@ -32,7 +32,7 @@ import {
   Tag,
   Info,
 } from 'lucide-react';
-import { SuratKeluar, SifatSurat, IdentitasSekolah, KodeKlasifikasiSurat } from '../types';
+import { SuratKeluar, SifatSurat, IdentitasSekolah, KodeKlasifikasiSurat, GuruPTK } from '../types';
 import {
   searchNomorSuratSpreadsheets,
   getSpreadsheetMetadata,
@@ -49,6 +49,11 @@ import {
 } from '../services/googleSheets';
 
 import { getNextSuratNumber } from '../utils/suratTemplates';
+import {
+  formatPTKFullName,
+  resolvePrincipalInfo,
+  resolveKaTUInfo,
+} from '../utils/ptkHelpers';
 
 interface SuratKeluarModuleProps {
   suratList: SuratKeluar[];
@@ -56,6 +61,7 @@ interface SuratKeluarModuleProps {
   onUpdate: (surat: SuratKeluar) => void;
   onDelete: (id: string) => void;
   identitasSekolah: IdentitasSekolah;
+  guruPTKList?: GuruPTK[];
   googleUser?: any;
   googleToken?: string | null;
   isGoogleConnected?: boolean;
@@ -63,6 +69,7 @@ interface SuratKeluarModuleProps {
   onConnectGoogle?: () => void;
   onBatchUpdate?: (newList: SuratKeluar[], mode: 'replace' | 'merge') => void;
   onKodeKlasifikasiChange?: (codes: KodeKlasifikasiSurat[]) => void;
+  kodeKlasifikasiList?: KodeKlasifikasiSurat[];
   initialKodeKlasifikasiList?: KodeKlasifikasiSurat[];
 }
 
@@ -72,6 +79,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
   onUpdate,
   onDelete,
   identitasSekolah,
+  guruPTKList = [],
   googleUser,
   googleToken,
   isGoogleConnected,
@@ -79,8 +87,17 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
   onConnectGoogle,
   onBatchUpdate,
   onKodeKlasifikasiChange,
+  kodeKlasifikasiList: propKodeList,
   initialKodeKlasifikasiList,
 }) => {
+  const principalInfo = React.useMemo(
+    () => resolvePrincipalInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
+  const kaTuInfo = React.useMemo(
+    () => resolveKaTUInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [klasifikasiFilter, setKlasifikasiFilter] = useState<string>('Semua');
   const [statusFilter, setStatusFilter] = useState<string>('Semua');
@@ -99,7 +116,9 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
 
   // Kode Klasifikasi Data from sheet "KODE NOMOR SURAT"
   const [kodeKlasifikasiList, setKodeKlasifikasiList] = useState<KodeKlasifikasiSurat[]>(
-    initialKodeKlasifikasiList && initialKodeKlasifikasiList.length > 0
+    propKodeList && propKodeList.length > 0
+      ? propKodeList
+      : initialKodeKlasifikasiList && initialKodeKlasifikasiList.length > 0
       ? initialKodeKlasifikasiList
       : DEFAULT_KODE_KLASIFIKASI
   );
@@ -478,9 +497,9 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
       perihal: '',
       sifat: 'Biasa',
       lampiran: '1 Berkas',
-      pengonsep: `${identitasSekolah.namaKepalaTU} (Ka TU)`,
-      penandatangan: identitasSekolah.namaKepalaSekolah,
-      nipPenandatangan: identitasSekolah.nipKepalaSekolah,
+      pengonsep: `${kaTuInfo.nama} (Ka TU)`,
+      penandatangan: principalInfo.nama,
+      nipPenandatangan: principalInfo.nip,
       isiSuratRingkas: '',
       statusVerifikasi: 'Sudah Dikirim',
       statusDrive: 'Tersimpan',
@@ -524,9 +543,9 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
         perihal: formData.perihal || '',
         sifat: (formData.sifat as SifatSurat) || 'Biasa',
         lampiran: formData.lampiran || '-',
-        pengonsep: formData.pengonsep || identitasSekolah.namaKepalaTU,
-        penandatangan: formData.penandatangan || identitasSekolah.namaKepalaSekolah,
-        nipPenandatangan: formData.nipPenandatangan || identitasSekolah.nipKepalaSekolah,
+        pengonsep: formData.pengonsep || `${kaTuInfo.nama} (Ka TU)`,
+        penandatangan: formData.penandatangan || principalInfo.nama,
+        nipPenandatangan: formData.nipPenandatangan || principalInfo.nip,
         isiSuratRingkas: formData.isiSuratRingkas || '',
         statusVerifikasi: formData.statusVerifikasi || 'Sudah Dikirim',
         statusDrive: 'Tersimpan',
@@ -1302,6 +1321,37 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                   placeholder="Tuliskan isi surat resmi secara lengkap di sini..."
                 />
               </div>
+
+              {guruPTKList.length > 0 && (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-2.5">
+                  <label className="block text-[11px] font-bold text-emerald-900 mb-1">
+                    Pilih Penandatangan / Pengonsep dari Data Guru &amp; PTK Terbaru
+                  </label>
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const p = guruPTKList.find((g) => g.id === e.target.value);
+                      if (p) {
+                        setFormData({
+                          ...formData,
+                          penandatangan: formatPTKFullName(p),
+                          nipPenandatangan: p.nip || '-',
+                        });
+                      }
+                    }}
+                    className="w-full border border-emerald-300 rounded-lg p-1.5 text-xs bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  >
+                    <option value="" disabled>
+                      -- Pilih Pejabat / PTK Penandatangan --
+                    </option>
+                    {guruPTKList.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {formatPTKFullName(g)} - {g.jabatan || g.mapelUtama || 'Guru'} ({g.nip || '-'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

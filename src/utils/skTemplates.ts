@@ -6,6 +6,14 @@
 
 import { IdentitasSekolah, SKKBM, SKKBMItem, SKTugasTambahan, SuratTugasDinas } from '../types';
 import { LOGO_KABUPATEN_KONAWE_BASE64, LOGO_TUT_WURI_BASE64 } from './skLogos';
+import {
+  findPTKMatch,
+  findPrincipalFromPTK,
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+  resolveKaTUInfo,
+} from './ptkHelpers';
 
 export { LOGO_KABUPATEN_KONAWE_BASE64, LOGO_TUT_WURI_BASE64 };
 
@@ -1043,7 +1051,17 @@ export function autoGenerateSKTugasTambahanFromPTK(
   tahunAjaran = '2026/2027',
   semester: 'Ganjil' | 'Genap' = 'Ganjil'
 ): SKTugasTambahan[] {
-  const result: SKTugasTambahan[] = [...existingSKList];
+  const result: SKTugasTambahan[] = existingSKList.map((skItem) => {
+    const matched = findPTKMatch(guruPTKList, { nip: skItem.nip, nama: skItem.namaPetugas });
+    if (!matched) return { ...skItem };
+    return {
+      ...skItem,
+      namaPetugas: formatPTKFullName(matched) || skItem.namaPetugas,
+      nip: matched.nip && matched.nip !== '-' ? matched.nip : skItem.nip,
+      nuptk: matched.nuptk && matched.nuptk !== '-' ? matched.nuptk : skItem.nuptk,
+      pangkatGol: getPTKPangkatGol(matched) || skItem.pangkatGol,
+    };
+  });
   const currentYear = tahunAjaran.split('/')[0] || '2026';
   const defaultNoSK = `400.3.12.2/054/SMP-02/PRL/VII/${currentYear}`;
 
@@ -1051,25 +1069,17 @@ export function autoGenerateSKTugasTambahanFromPTK(
   const hasTask = (petugasName: string, taskKeyword: string) => {
     return result.some(
       (item) =>
-        item.namaPetugas.toLowerCase().includes(petugasName.toLowerCase()) &&
+        item.namaPetugas.toLowerCase().includes(petugasName.toLowerCase()) ||
         item.jenisTugas.toLowerCase().includes(taskKeyword.toLowerCase())
     );
   };
 
-  const formatFullName = (p: any) => {
-    if (p.namaLengkap && (p.gelarDepan || p.gelarBelakang)) {
-      const depan = p.gelarDepan ? `${p.gelarDepan} ` : '';
-      const belakang = p.gelarBelakang ? `, ${p.gelarBelakang}` : '';
-      return `${depan}${p.namaLengkap}${belakang}`;
-    }
-    return p.namaLengkap || p.nama || '';
-  };
-
   // 1. KEPALA SEKOLAH (Pimpinan & Penanggung Jawab Tertinggi)
-  const kepsekPTK = guruPTKList.find((g) => (g.jabatan || '').toLowerCase().includes('kepala sekolah'));
-  const kepsekNama = kepsekPTK ? formatFullName(kepsekPTK) : identitasSekolah.namaKepalaSekolah || 'Drs. H. Sudirman, M.Pd.';
-  const kepsekNip = kepsekPTK?.nip || identitasSekolah.nipKepalaSekolah || '19681231 199512 1 002';
-  const kepsekGol = kepsekPTK?.pangkatGolongan || kepsekPTK?.golongan || 'Pembina Tk. I, IV/b';
+  const principal = resolvePrincipalInfo(guruPTKList, identitasSekolah);
+  const kepsekPTK = findPrincipalFromPTK(guruPTKList);
+  const kepsekNama = principal.nama;
+  const kepsekNip = principal.nip;
+  const kepsekGol = principal.pangkatGol;
 
   const existingKepsekIdx = result.findIndex((item) =>
     item.jenisTugas.toLowerCase().includes('kepala sekolah') ||
@@ -1083,6 +1093,7 @@ export function autoGenerateSKTugasTambahanFromPTK(
       jenisTugas: 'Kepala Sekolah / Penanggung Jawab Satuan Pendidikan',
       namaPetugas: kepsekNama,
       nip: kepsekNip,
+      nuptk: kepsekPTK?.nuptk || result[existingKepsekIdx].nuptk || '',
       pangkatGol: kepsekGol,
       jabatanDefinitif: `Kepala Sekolah / ${kepsekGol}`,
       jabatanPokok: 'Kepala Sekolah',
@@ -1126,9 +1137,9 @@ export function autoGenerateSKTugasTambahanFromPTK(
       (g.namaLengkap || '').toLowerCase().includes('rustam')
   );
   if (kaTuPTK) {
-    const kaTuNama = formatFullName(kaTuPTK);
+    const kaTuNama = formatPTKFullName(kaTuPTK);
     const kaTuNip = kaTuPTK.nip || '19790415 200801 1 014';
-    const kaTuGol = kaTuPTK.pangkatGolongan || kaTuPTK.golongan || 'Penata Tk. I, III/d';
+    const kaTuGol = getPTKPangkatGol(kaTuPTK, 'Penata Tk. I, III/d');
 
     const idx = result.findIndex(
       (i) => i.namaPetugas.toLowerCase().includes(kaTuPTK.namaLengkap.toLowerCase()) || i.nip === kaTuNip
@@ -1186,10 +1197,10 @@ export function autoGenerateSKTugasTambahanFromPTK(
       tahunAjaran,
       semester,
       jenisTugas: 'Bendahara BOS',
-      namaPetugas: formatFullName(bendaharaPTK),
+      namaPetugas: formatPTKFullName(bendaharaPTK),
       nip: bendaharaPTK.nip || '19850622 201001 2 021',
       nuptk: bendaharaPTK.nuptk || '7890 7636 6420 0012',
-      pangkatGol: bendaharaPTK.pangkatGolongan || bendaharaPTK.golongan || 'Penata Muda, III/a',
+      pangkatGol: getPTKPangkatGol(bendaharaPTK, 'Penata Muda, III/a'),
       jabatanDefinitif: 'Pengadministrasi Keuangan',
       jabatanPokok: 'Staf Tata Usaha Keuangan',
       ekuivalensiJp: 12,
@@ -1218,10 +1229,10 @@ export function autoGenerateSKTugasTambahanFromPTK(
       tahunAjaran,
       semester,
       jenisTugas: 'Operator Dapodik / IT',
-      namaPetugas: formatFullName(operatorPTK),
+      namaPetugas: formatPTKFullName(operatorPTK),
       nip: operatorPTK.nip || '19950812 202321 1 012',
       nuptk: operatorPTK.nuptk || '9358 7736 7413 0073',
-      pangkatGol: operatorPTK.pangkatGolongan || operatorPTK.golongan || 'Ahli Pertama, IX (PPPK)',
+      pangkatGol: getPTKPangkatGol(operatorPTK, 'Ahli Pertama, IX (PPPK)'),
       jabatanDefinitif: 'Tenaga Kependidikan Ahli Pertama IX',
       jabatanPokok: 'Staf Tata Usaha / IT',
       ekuivalensiJp: 12,
@@ -1245,10 +1256,10 @@ export function autoGenerateSKTugasTambahanFromPTK(
       tahunAjaran,
       semester,
       jenisTugas: 'Wakil Kepala Sekolah',
-      namaPetugas: formatFullName(suhermanPTK),
+      namaPetugas: formatPTKFullName(suhermanPTK),
       nip: suhermanPTK.nip || '19881231 201903 1 013',
       nuptk: suhermanPTK.nuptk || '1563 7666 6712 0003',
-      pangkatGol: suhermanPTK.pangkatGolongan || suhermanPTK.golongan || 'Penata, III/c',
+      pangkatGol: getPTKPangkatGol(suhermanPTK, 'Penata, III/c'),
       jabatanDefinitif: 'Guru Muda / Penata III/c',
       jabatanPokok: 'Guru Mata Pelajaran IPA',
       ekuivalensiJp: 12,
@@ -1263,22 +1274,18 @@ export function autoGenerateSKTugasTambahanFromPTK(
     });
   }
 
-  // Sinkronkan data NIP, NUPTK, Pangkat/Gol dari PTK ke record SK yang sudah ada
-  guruPTKList.forEach((ptk) => {
-    const ptkNama = (ptk.namaLengkap || '').toLowerCase();
-    result.forEach((skItem) => {
-      if (skItem.namaPetugas.toLowerCase().includes(ptkNama) && ptkNama.length > 3) {
-        if (ptk.nip && ptk.nip !== '-' && (!skItem.nip || skItem.nip === '-')) {
-          skItem.nip = ptk.nip;
-        }
-        if (ptk.nuptk && ptk.nuptk !== '-' && (!skItem.nuptk || skItem.nuptk === '-')) {
-          skItem.nuptk = ptk.nuptk;
-        }
-        if (ptk.pangkatGolongan || ptk.golongan) {
-          skItem.pangkatGol = ptk.pangkatGolongan || ptk.golongan;
-        }
-      }
-    });
+  // Sinkronkan data Nama, NIP, NUPTK, Pangkat/Gol dari PTK terbaru ke record SK yang sudah ada
+  result.forEach((skItem, idx) => {
+    const matched = findPTKMatch(guruPTKList, { nip: skItem.nip, nama: skItem.namaPetugas });
+    if (matched) {
+      result[idx] = {
+        ...skItem,
+        namaPetugas: formatPTKFullName(matched) || skItem.namaPetugas,
+        nip: matched.nip && matched.nip !== '-' ? matched.nip : skItem.nip,
+        nuptk: matched.nuptk && matched.nuptk !== '-' ? matched.nuptk : skItem.nuptk,
+        pangkatGol: getPTKPangkatGol(matched) || skItem.pangkatGol,
+      };
+    }
   });
 
   // Urutkan seluruh hasil secara ketat berdasarkan hierarki jenjang jabatan

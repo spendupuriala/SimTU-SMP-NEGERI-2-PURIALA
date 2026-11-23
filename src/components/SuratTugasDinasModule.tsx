@@ -50,6 +50,12 @@ import {
   terbilangHari,
 } from '../utils/skTemplates';
 import { getHighestNomorUrutFromLists, getRomanMonth, getHighestSequenceFromAgendaJson, calculateNextSequence, getNextSuratNumber } from '../utils/suratTemplates';
+import {
+  findPTKMatch,
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+} from '../utils/ptkHelpers';
 import html2pdf from 'html2pdf.js';
 import {
   findSuratTugasTemplateInDrive,
@@ -203,10 +209,51 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
     return getNextSuratNumber(suratKeluarList);
   });
 
+  const principalInfo = React.useMemo(
+    () => resolvePrincipalInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
+
+  const syncedIdentitas = React.useMemo(
+    () => ({
+      ...identitasSekolah,
+      namaKepalaSekolah: principalInfo.nama,
+      nipKepalaSekolah: principalInfo.nip,
+      pangkatKepsek: principalInfo.pangkatGol,
+    }),
+    [identitasSekolah, principalInfo]
+  );
+
+  const resolvePersonilWithLivePTK = React.useCallback(
+    (personilList: PersonilTugas[]): PersonilTugas[] => {
+      if (!guruPTKList || guruPTKList.length === 0) return personilList;
+      return (personilList || []).map((p) => {
+        const matched = findPTKMatch(guruPTKList, { nip: p.nip, nama: p.nama });
+        if (!matched) return p;
+        return {
+          ...p,
+          nama: formatPTKFullName(matched) || p.nama,
+          nip: matched.nip && matched.nip !== '-' ? matched.nip : p.nip,
+          pangkatGol: getPTKPangkatGol(matched) || p.pangkatGol,
+          jabatan: matched.jabatan || p.jabatan,
+        };
+      });
+    },
+    [guruPTKList]
+  );
+
   // Print & Preview State
   const [selectedForPrint, setSelectedForPrint] = useState<SuratTugasDinas | null>(null);
   const [printType, setPrintType] = useState<'SPT' | 'SPPD' | 'LENGKAP'>('SPT');
   const [printFallbackUrl, setPrintFallbackUrl] = useState<string | null>(null);
+
+  const resolvedSelectedForPrint = React.useMemo(() => {
+    if (!selectedForPrint) return null;
+    return {
+      ...selectedForPrint,
+      personil: resolvePersonilWithLivePTK(selectedForPrint.personil || []),
+    };
+  }, [selectedForPrint, resolvePersonilWithLivePTK]);
 
   useEffect(() => {
     return () => {
@@ -253,7 +300,11 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
       if (!beforePrintFired) {
         const modeForHtml: SPTPrintMode =
           printType === 'SPT' ? 'spt_only' : printType === 'SPPD' ? 'sppd_only' : 'all';
-        const rawHtml = generateSuratTugasFullHtml(selectedForPrint, identitasSekolah, modeForHtml);
+        const rawHtml = generateSuratTugasFullHtml(
+          resolvedSelectedForPrint || selectedForPrint,
+          syncedIdentitas,
+          modeForHtml
+        );
         const autoPrintHtml = rawHtml.replace(
           '</body>',
           '<script>window.addEventListener("load",function(){setTimeout(function(){window.focus();window.print();},350);});</script></body>'
@@ -595,9 +646,9 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
     dasarPenugasan: 'Kepentingan Dinas Operasional Sekolah dan Pembinaan Tugas Tenaga Kependidikan',
     personil: [
       {
-        nama: identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
-        nip: identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012',
-        pangkatGol: identitasSekolah.pangkatKepsek || 'Pembina, IV/a',
+        nama: principalInfo.nama,
+        nip: principalInfo.nip,
+        pangkatGol: principalInfo.pangkatGol,
         jabatan: 'Kepala Sekolah',
       },
     ],
@@ -704,9 +755,9 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
       dasarPenugasan: 'Kepentingan Dinas Operasional Sekolah dan Pembinaan Tugas Tenaga Kependidikan',
       personil: [
         {
-          nama: identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
-          nip: identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012',
-          pangkatGol: identitasSekolah.pangkatKepsek || 'Pembina, IV/a',
+          nama: principalInfo.nama,
+          nip: principalInfo.nip,
+          pangkatGol: principalInfo.pangkatGol,
           jabatan: 'Kepala Sekolah',
         },
       ],
@@ -730,6 +781,7 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
     setEditingItem(item);
     setFormData({
       ...item,
+      personil: resolvePersonilWithLivePTK(item.personil || []),
       kodeKlasifikasi: item.kodeKlasifikasi || item.noSuratTugas?.split('/')[0] || '090',
     });
     setIsAddModalOpen(true);
@@ -773,9 +825,9 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
             ? formData.personil
             : [
                 {
-                  nama: identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
-                  nip: identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012',
-                  pangkatGol: identitasSekolah.pangkatKepsek || 'Pembina, IV/a',
+                  nama: principalInfo.nama,
+                  nip: principalInfo.nip,
+                  pangkatGol: principalInfo.pangkatGol,
                   jabatan: 'Kepala Sekolah',
                 },
               ],
@@ -821,9 +873,9 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
     const selectedPTK = guruPTKList.find((g) => g.id === ptkId);
     if (!selectedPTK) return;
 
-    const formattedName = formatPTKDisplayName(selectedPTK);
+    const formattedName = formatPTKFullName(selectedPTK) || formatPTKDisplayName(selectedPTK);
     const nipVal = selectedPTK.nip && selectedPTK.nip !== '-' ? selectedPTK.nip : '';
-    const pangkatVal = selectedPTK.pangkatGolongan || selectedPTK.golongan || 'Penata Muda, III/a';
+    const pangkatVal = getPTKPangkatGol(selectedPTK) || 'Penata Muda, III/a';
     const jabatanVal =
       selectedPTK.jabatan ||
       (selectedPTK.mapelUtama ? `Guru ${selectedPTK.mapelUtama}` : 'Guru Mata Pelajaran');
@@ -864,7 +916,11 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
     try {
       const modeForDrive: SPTPrintMode =
         printType === 'SPT' ? 'spt_only' : printType === 'SPPD' ? 'sppd_only' : 'all';
-      const htmlContent = generateSuratTugasFullHtml(tugas, identitasSekolah, modeForDrive);
+      const resolvedTugas = {
+        ...tugas,
+        personil: resolvePersonilWithLivePTK(tugas.personil || []),
+      };
+      const htmlContent = generateSuratTugasFullHtml(resolvedTugas, syncedIdentitas, modeForDrive);
       const cleanNama = (tugas.personil[0]?.nama || 'Dinas')
         .replace(/[^a-zA-Z0-9\s]/g, '')
         .trim()
@@ -1799,7 +1855,7 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                     <span className="font-bold">Kepada</span>
                     <span>:</span>
                     <div>
-                      {((selectedForPrint.personil || []).length > 1) ? (
+                      {((resolvedSelectedForPrint?.personil || []).length > 1) ? (
                         <table className="w-full border-collapse border border-slate-700 text-xs my-1">
                           <thead>
                             <tr className="bg-slate-100">
@@ -1810,7 +1866,7 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                             </tr>
                           </thead>
                           <tbody>
-                            {(selectedForPrint.personil || []).map((p, idx) => (
+                            {(resolvedSelectedForPrint?.personil || []).map((p, idx) => (
                               <tr key={idx}>
                                 <td className="border border-slate-700 p-1 text-center font-bold">{idx + 1}.</td>
                                 <td className="border border-slate-700 p-1">
@@ -1828,22 +1884,22 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                           <div className="grid grid-cols-[110px_10px_1fr]">
                             <span>1. Nama Lengkap</span>
                             <span>:</span>
-                            <span className="font-bold">{selectedForPrint.personil?.[0]?.nama || '-'}</span>
+                            <span className="font-bold">{resolvedSelectedForPrint?.personil?.[0]?.nama || '-'}</span>
                           </div>
                           <div className="grid grid-cols-[110px_10px_1fr]">
                             <span>2. NIP</span>
                             <span>:</span>
-                            <span className="font-mono">{selectedForPrint.personil?.[0]?.nip || '-'}</span>
+                            <span className="font-mono">{resolvedSelectedForPrint?.personil?.[0]?.nip || '-'}</span>
                           </div>
                           <div className="grid grid-cols-[110px_10px_1fr]">
                             <span>3. Pangkat / Gol.</span>
                             <span>:</span>
-                            <span>{selectedForPrint.personil?.[0]?.pangkatGol || '-'}</span>
+                            <span>{resolvedSelectedForPrint?.personil?.[0]?.pangkatGol || '-'}</span>
                           </div>
                           <div className="grid grid-cols-[110px_10px_1fr]">
                             <span>4. Jabatan</span>
                             <span>:</span>
-                            <span>{selectedForPrint.personil?.[0]?.jabatan || 'Kepala Sekolah'}</span>
+                            <span>{resolvedSelectedForPrint?.personil?.[0]?.jabatan || 'Kepala Sekolah'}</span>
                           </div>
                           <div className="grid grid-cols-[110px_10px_1fr]">
                             <span>5. Unit Kerja</span>
@@ -1890,10 +1946,10 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                       <p className="font-bold mt-1">Kepala Sekolah,</p>
                       <div className="h-16"></div>
                       <p className="font-bold underline uppercase">
-                        {identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si'}
+                        {principalInfo.nama}
                       </p>
-                      <p>{identitasSekolah.pangkatKepsek || 'Pembina, IV/a'}</p>
-                      <p className="font-mono text-[11px]">NIP. {identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012'}</p>
+                      <p>{principalInfo.pangkatGol}</p>
+                      <p className="font-mono text-[11px]">NIP. {principalInfo.nip}</p>
                     </div>
                   </div>
 
@@ -1974,7 +2030,7 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                         <td className="border border-slate-700 p-1.5 text-center font-bold">2.</td>
                         <td className="border border-slate-700 p-1.5">Nama Pegawai yang Diperintahkan</td>
                         <td className="border border-slate-700 p-1.5 font-bold">
-                          {selectedForPrint.personil?.[0]?.nama || '-'}
+                          {resolvedSelectedForPrint?.personil?.[0]?.nama || '-'}
                         </td>
                       </tr>
                       <tr>
@@ -1983,8 +2039,8 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                           a. Pangkat dan Golongan<br />b. Jabatan / Instansi<br />c. Tingkat Biaya Perjalanan Dinas
                         </td>
                         <td className="border border-slate-700 p-1.5">
-                          a. {selectedForPrint.personil?.[0]?.pangkatGol || '-'}<br />
-                          b. {selectedForPrint.personil?.[0]?.jabatan || 'Guru'} / SMP Negeri 2 Puriala<br />
+                          a. {resolvedSelectedForPrint?.personil?.[0]?.pangkatGol || '-'}<br />
+                          b. {resolvedSelectedForPrint?.personil?.[0]?.jabatan || 'Guru'} / SMP Negeri 2 Puriala<br />
                           c. Tingkat C (Standar Perjalanan Dinas Daerah)
                         </td>
                       </tr>
@@ -2021,9 +2077,9 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                         <td className="border border-slate-700 p-1.5 text-center font-bold">8.</td>
                         <td className="border border-slate-700 p-1.5">Pengikut / Personil Pendamping</td>
                         <td className="border border-slate-700 p-1.5">
-                          {(selectedForPrint.personil || []).length > 1 ? (
+                          {(resolvedSelectedForPrint?.personil || []).length > 1 ? (
                             <ol className="list-decimal pl-4">
-                              {(selectedForPrint.personil || []).slice(1).map((p, idx) => (
+                              {(resolvedSelectedForPrint?.personil || []).slice(1).map((p, idx) => (
                                 <li key={idx}><strong>{p.nama}</strong> ({p.jabatan || 'Guru'}) - NIP: {p.nip || '-'}</li>
                               ))}
                             </ol>
@@ -2058,10 +2114,10 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                       <p className="font-bold mt-1">Kepala Sekolah / Pejabat Pembuat Komitmen,</p>
                       <div className="h-14"></div>
                       <p className="font-bold underline uppercase">
-                        {identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si'}
+                        {principalInfo.nama}
                       </p>
-                      <p>{identitasSekolah.pangkatKepsek || 'Pembina, IV/a'}</p>
-                      <p className="font-mono text-[11px]">NIP. {identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012'}</p>
+                      <p>{principalInfo.pangkatGol}</p>
+                      <p className="font-mono text-[11px]">NIP. {principalInfo.nip}</p>
                     </div>
                   </div>
                 </div>
@@ -2119,8 +2175,8 @@ export const SuratTugasDinasModule: React.FC<SuratTugasDinasModuleProps> = ({
                           <div>Pada tanggal : {formatTanggalIndonesia(selectedForPrint.tanggalKembali)}</div>
                           <div className="mt-2 font-bold">Kepala Sekolah,</div>
                           <div className="h-14"></div>
-                          <div className="font-bold underline uppercase">{identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si'}</div>
-                          <div className="text-[10px]">NIP. {identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012'}</div>
+                          <div className="font-bold underline uppercase">{principalInfo.nama}</div>
+                          <div className="text-[10px]">NIP. {principalInfo.nip}</div>
                         </td>
                         <td className="border border-slate-700 p-2.5 w-1/2 align-top">
                           <div className="font-bold mb-1">IV. CATATAN LAIN-LAIN</div>

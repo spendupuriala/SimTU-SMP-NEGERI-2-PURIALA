@@ -60,6 +60,12 @@ import {
   getJenjangJabatanRank,
 } from '../utils/skTemplates';
 import { getHighestNomorUrutFromLists, getRomanMonth } from '../utils/suratTemplates';
+import {
+  findPTKMatch,
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+} from '../utils/ptkHelpers';
 
 interface SKTugasTambahanModuleProps {
   skList: SKTugasTambahan[];
@@ -99,6 +105,60 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
   // Active document context
   const [selectedTahun, setSelectedTahun] = useState<string>('2026/2027');
   const [selectedSemester, setSelectedSemester] = useState<'Ganjil' | 'Genap'>('Ganjil');
+
+  const principalInfo = React.useMemo(
+    () => resolvePrincipalInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
+
+  const syncedIdentitas = React.useMemo(
+    () => ({
+      ...identitasSekolah,
+      namaKepalaSekolah: principalInfo.nama,
+      nipKepalaSekolah: principalInfo.nip,
+      pangkatKepsek: principalInfo.pangkatGol,
+    }),
+    [identitasSekolah, principalInfo]
+  );
+
+  // Synchronize SK Tugas Tambahan personnel data when Data Guru & PTK changes
+  useEffect(() => {
+    if (!guruPTKList || guruPTKList.length === 0 || !skList || skList.length === 0) return;
+    let changed = false;
+    const nextList = skList.map((item) => {
+      const matched = findPTKMatch(guruPTKList, { nip: item.nip, nama: item.namaPetugas });
+      if (!matched) return item;
+      const latestNama = formatPTKFullName(matched) || item.namaPetugas;
+      const latestNip = matched.nip && matched.nip !== '-' ? matched.nip : item.nip;
+      const latestNuptk = matched.nuptk && matched.nuptk !== '-' ? matched.nuptk : item.nuptk;
+      const latestGol = getPTKPangkatGol(matched) || item.pangkatGol;
+      if (
+        latestNama !== item.namaPetugas ||
+        latestNip !== item.nip ||
+        latestNuptk !== item.nuptk ||
+        latestGol !== item.pangkatGol
+      ) {
+        changed = true;
+        return {
+          ...item,
+          namaPetugas: latestNama,
+          nip: latestNip,
+          nuptk: latestNuptk,
+          pangkatGol: latestGol,
+        };
+      }
+      return item;
+    });
+    if (changed) {
+      if (onReorder) {
+        onReorder(nextList);
+      } else {
+        nextList.forEach((it, idx) => {
+          if (it !== skList[idx]) onUpdate(it);
+        });
+      }
+    }
+  }, [guruPTKList]);
 
   const getNextNomorUrut = (): number => {
     const highest = getHighestNomorUrutFromLists(
@@ -272,12 +332,8 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
   const handleSelectPTK = (ptkId: string) => {
     const selected = guruPTKList.find((g) => g.id === ptkId);
     if (selected) {
-      const nama = selected.namaLengkap
-        ? `${selected.gelarDepan ? selected.gelarDepan + ' ' : ''}${selected.namaLengkap}${
-            selected.gelarBelakang ? ', ' + selected.gelarBelakang : ''
-          }`
-        : (selected as any).nama || '';
-      const gol = selected.pangkatGolongan || (selected as any).golongan || '';
+      const nama = formatPTKFullName(selected);
+      const gol = getPTKPangkatGol(selected);
       const jab = selected.jabatan || 'Guru Mata Pelajaran';
 
       let defaultTugas = 'Wakil Kepala Sekolah';
@@ -413,7 +469,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
   const handlePrint = (mode: SKPrintMode = 'all') => {
     setIsPrinting(true);
     try {
-      const html = generateSKTugasTertentuFullHtml(displayItems, skHeader, identitasSekolah, mode);
+      const html = generateSKTugasTertentuFullHtml(displayItems, skHeader, syncedIdentitas, mode);
       printHtmlDirectly(html);
       showToast('Jendela dialog cetak PDF telah dibuka.', 'success');
     } catch (e: any) {
@@ -426,7 +482,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
   // Download HTML file
   const handleDownloadHtml = (mode: SKPrintMode = 'all') => {
     try {
-      downloadSKTugasTertentuHtmlFile(displayItems, skHeader, identitasSekolah, mode);
+      downloadSKTugasTertentuHtmlFile(displayItems, skHeader, syncedIdentitas, mode);
       showToast('Berkas HTML Dokumen Resmi berhasil diunduh.', 'success');
     } catch (e: any) {
       showToast(`Gagal mengunduh: ${e?.message || 'Terjadi kesalahan'}`, 'error');
@@ -446,7 +502,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
 
     setIsSavingToDrive(true);
     try {
-      const htmlContent = generateSKTugasTertentuFullHtml(displayItems, skHeader, identitasSekolah, 'all');
+      const htmlContent = generateSKTugasTertentuFullHtml(displayItems, skHeader, syncedIdentitas, 'all');
       const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
       const fileName = `SK Tugas Tertentu T.P ${skHeader.tahunAjaran.replace('/', '-')}.html`;
 
@@ -1029,7 +1085,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
               <iframe
                 title="SK Preview Frame"
                 className="w-full h-full rounded-xl bg-white border border-slate-300 shadow-inner"
-                srcDoc={generateSKTugasTertentuFullHtml(displayItems, skHeader, identitasSekolah, printTab)}
+                srcDoc={generateSKTugasTertentuFullHtml(displayItems, skHeader, syncedIdentitas, printTab)}
               />
             </div>
           </div>
@@ -1052,7 +1108,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
 
             <form onSubmit={handleSubmitForm} className="space-y-3.5 text-xs">
               {/* Quick Select dari Guru PTK */}
-              {guruPTKList.length > 0 && !editingSK && (
+              {guruPTKList.length > 0 && (
                 <div className="bg-amber-50 p-3 rounded-xl border border-amber-200">
                   <label className="block text-amber-900 font-bold mb-1">
                     ⚡ Pilih Cepat dari Data Guru / PTK SMPN 2 Puriala:
@@ -1067,7 +1123,7 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
                     </option>
                     {guruPTKList.map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.namaLengkap ? `${g.gelarDepan ? g.gelarDepan + ' ' : ''}${g.namaLengkap}${g.gelarBelakang ? ', ' + g.gelarBelakang : ''}` : (g as any).nama} - {g.jabatan} ({g.pangkatGolongan || (g as any).golongan || '-'})
+                        {formatPTKFullName(g)} - {g.jabatan} ({getPTKPangkatGol(g) || '-'})
                       </option>
                     ))}
                   </select>

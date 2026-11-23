@@ -1,6 +1,7 @@
 import { DatabaseState, GuruPTK, Siswa } from '../types';
 import { invalidateGoogleAuth, verifyGoogleAccessToken } from './googleAuth';
 import { writeGuruPTKToSheet, parseGuruPTKFromRows, writeSiswaToSheet, parseSiswaFromRows, findOrCreateGuruPTKAgendaSheet } from './googleSheets';
+import { mergePTKListsPreservingDetails } from '../utils/ptkHelpers';
 
 export interface GoogleDriveFile {
   id: string;
@@ -1910,7 +1911,8 @@ export const saveGuruPTKDataToDrive = async (
  * Searches for Google Sheet "Data Guru & PTK" (or legacy "DATA_GURU_PTK")
  */
 export const loadGuruPTKDataFromDrive = async (
-  accessToken: string
+  accessToken: string,
+  existingLocalPTK: GuruPTK[] = []
 ): Promise<{ success: boolean; data: GuruPTK[]; sourceName: string; sourceFolder: string; webViewLink?: string }> => {
   if (!accessToken) {
     throw new Error('AUTH_EXPIRED: Token Google Drive kosong.');
@@ -1977,7 +1979,9 @@ export const loadGuruPTKDataFromDrive = async (
         if (sheetMetaRes.ok) {
           const metaData = await sheetMetaRes.json();
           const sheets = (metaData.sheets || []).map((s: any) => s.properties?.title || '');
+          const preferredTabs = ['DATA PTK', 'Data Guru & PTK', 'DATA GURU & PTK', 'DATA GURU', 'GURU & PTK', 'PTK', 'GURU'];
           const targetSheet =
+            sheets.find((t: string) => preferredTabs.some((p) => t.toLowerCase().trim() === p.toLowerCase())) ||
             sheets.find((t: string) => {
               const tl = t.toLowerCase();
               return (
@@ -1987,7 +1991,8 @@ export const loadGuruPTKDataFromDrive = async (
                 tl.includes('kepegawaian') ||
                 tl.includes('pendidik')
               );
-            }) || sheets[0];
+            }) ||
+            sheets[0];
 
           if (targetSheet) {
             const valuesRes = await fetch(
@@ -1998,81 +2003,12 @@ export const loadGuruPTKDataFromDrive = async (
               const valData = await valuesRes.json();
               const rows: string[][] = valData.values || [];
               if (rows.length >= 2) {
-                const headerKeywords = ['nama', 'nip', 'nuptk', 'jabatan', 'golongan', 'pangkat', 'jenis'];
-                let headerRowIndex = 0;
-                let maxScore = 0;
-                for (let i = 0; i < Math.min(rows.length, 10); i++) {
-                  let score = 0;
-                  (rows[i] || []).forEach((c) => {
-                    const cl = String(c || '').toLowerCase();
-                    if (headerKeywords.some((kw) => cl.includes(kw))) score++;
-                  });
-                  if (score > maxScore) {
-                    maxScore = score;
-                    headerRowIndex = i;
-                  }
-                }
-
-                const headers = (rows[headerRowIndex] || []).map((h) => String(h || '').trim());
-                const dataRows = rows.slice(headerRowIndex + 1);
-
-                const findColIndex = (keywords: string[]) =>
-                  headers.findIndex((h) => keywords.some((kw) => (h || '').toLowerCase().includes(kw)));
-
-                const colNama = findColIndex(['nama lengkap', 'nama guru', 'nama']);
-                const colNip = findColIndex(['nip', 'n.i.p']);
-                const colNuptk = findColIndex(['nuptk', 'n.u.p.t.k']);
-                const colJk = findColIndex(['jenis kelamin', 'jk', 'l/p']);
-                const colTempat = findColIndex(['tempat lahir']);
-                const colTanggal = findColIndex(['tanggal lahir', 'tgl lahir']);
-                const colJabatan = findColIndex(['jabatan', 'tugas']);
-                const colJenisPTK = findColIndex(['jenis ptk', 'jenis tenaga', 'jenis']);
-                const colStatus = findColIndex(['status kepegawaian', 'status pegawai', 'status ptk']);
-                const colGol = findColIndex(['golongan', 'pangkat', 'gol']);
-                const colMapel = findColIndex(['mapel', 'mata pelajaran']);
-                const colTmt = findColIndex(['tmt']);
-                const colPendidikan = findColIndex(['pendidikan', 'ijazah']);
-                const colJurusan = findColIndex(['jurusan', 'prodi']);
-                const colSertifikasi = findColIndex(['sertifikasi']);
-                const colNoHp = findColIndex(['no hp', 'telepon', 'kontak', 'wa']);
-                const colEmail = findColIndex(['email']);
-
-                const parsedList: GuruPTK[] = [];
-                dataRows.forEach((r, idx) => {
-                  const getV = (cIdx: number) => (cIdx >= 0 && cIdx < r.length && r[cIdx] ? String(r[cIdx]).trim() : '');
-                  const rawNama = getV(colNama);
-                  const rawNip = getV(colNip);
-                  const rawNuptk = getV(colNuptk);
-
-                  if (!rawNama && !rawNip && !rawNuptk) return;
-
-                  parsedList.push({
-                    id: `ptk-drive-${Date.now()}-${idx + 1}`,
-                    namaLengkap: rawNama || 'Guru / PTK',
-                    nip: rawNip || '-',
-                    nuptk: rawNuptk || '-',
-                    jenisKelamin: (getV(colJk) as any) || undefined,
-                    tempatLahir: getV(colTempat) || undefined,
-                    tanggalLahir: getV(colTanggal) || undefined,
-                    jabatan: getV(colJabatan) || 'Guru Mata Pelajaran',
-                    jenisPTK: getV(colJenisPTK) || 'Guru Mapel',
-                    statusKepegawaian: getV(colStatus) || 'PNS',
-                    golongan: getV(colGol) || '-',
-                    mapelUtama: getV(colMapel) || undefined,
-                    tmtPengangkatan: getV(colTmt) || undefined,
-                    pendidikanTerakhir: getV(colPendidikan) || 'S1',
-                    jurusan: getV(colJurusan) || 'Pendidikan',
-                    statusSertifikasi: getV(colSertifikasi).toLowerCase().includes('sudah') ? 'Sudah Sertifikasi' : 'Belum Sertifikasi',
-                    noHp: getV(colNoHp) || '-',
-                    email: getV(colEmail) || '',
-                    berkasDigital: [],
-                  });
-                });
-
-                if (parsedList.length > 0) {
+                const { ptkList } = parseGuruPTKFromRows(rows);
+                if (ptkList.length > 0) {
+                  const mergedList = mergePTKListsPreservingDetails(ptkList, existingLocalPTK);
                   return {
                     success: true,
-                    data: parsedList,
+                    data: mergedList,
                     sourceName: `${file.name} (${targetSheet})`,
                     sourceFolder: 'TATA USAHA/04_KEPEGAWAIAN_PTK',
                     webViewLink: file.webViewLink,

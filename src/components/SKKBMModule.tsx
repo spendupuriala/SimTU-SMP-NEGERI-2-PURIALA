@@ -59,6 +59,12 @@ import {
   DEFAULT_MEMPERHATIKAN_SK_LIST,
 } from '../utils/skTemplates';
 import { getHighestNomorUrutFromLists, getRomanMonth } from '../utils/suratTemplates';
+import {
+  findPTKMatch,
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+} from '../utils/ptkHelpers';
 
 interface SKKBMModuleProps {
   skList: SKKBM[];
@@ -95,6 +101,54 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
 }) => {
   const [selectedSKId, setSelectedSKId] = useState<string>(skList[0]?.id || '');
   const selectedSK = skList.find((s) => s.id === selectedSKId) || skList[0] || null;
+
+  const principalInfo = React.useMemo(
+    () => resolvePrincipalInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
+
+  const syncedIdentitas = React.useMemo(
+    () => ({
+      ...identitasSekolah,
+      namaKepalaSekolah: principalInfo.nama,
+      nipKepalaSekolah: principalInfo.nip,
+      pangkatKepsek: principalInfo.pangkatGol,
+    }),
+    [identitasSekolah, principalInfo]
+  );
+
+  // Sync daftarGuru details (namaGuru, nip, nuptk, golongan) when guruPTKList updates
+  useEffect(() => {
+    if (!selectedSK || !guruPTKList || guruPTKList.length === 0) return;
+    let changed = false;
+    const updatedDaftar = selectedSK.daftarGuru.map((g) => {
+      const matched = findPTKMatch(guruPTKList, { nip: g.nip, nama: g.namaGuru });
+      if (!matched) return g;
+      const latestNama = formatPTKFullName(matched) || g.namaGuru;
+      const latestNip = matched.nip && matched.nip !== '-' ? matched.nip : g.nip;
+      const latestNuptk = matched.nuptk && matched.nuptk !== '-' ? matched.nuptk : g.nuptk;
+      const latestGol = getPTKPangkatGol(matched) || g.golongan;
+      if (
+        latestNama !== g.namaGuru ||
+        latestNip !== g.nip ||
+        latestNuptk !== g.nuptk ||
+        latestGol !== g.golongan
+      ) {
+        changed = true;
+        return {
+          ...g,
+          namaGuru: latestNama,
+          nip: latestNip,
+          nuptk: latestNuptk,
+          golongan: latestGol,
+        };
+      }
+      return g;
+    });
+    if (changed) {
+      onUpdate({ ...selectedSK, daftarGuru: updatedDaftar });
+    }
+  }, [guruPTKList, selectedSK?.id]);
 
   const getNextNomorUrut = (): number => {
     const highest = getHighestNomorUrutFromLists(
@@ -328,13 +382,13 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
   };
 
   const handleSelectPTKToForm = (ptk: PTK) => {
-    const isKepsek = ptk.jabatan.toLowerCase().includes('kepala sekolah');
+    const isKepsek = (ptk.jabatan || '').toLowerCase().includes('kepala sekolah');
     setGuruForm((prev) => ({
       ...prev,
-      namaGuru: `${ptk.gelarDepan ? ptk.gelarDepan + ' ' : ''}${ptk.namaLengkap}${ptk.gelarBelakang ? ', ' + ptk.gelarBelakang : ''}`,
+      namaGuru: formatPTKFullName(ptk),
       nip: ptk.nip,
       nuptk: ptk.nuptk || '',
-      golongan: ptk.pangkatGolongan || 'Penata, III/c',
+      golongan: getPTKPangkatGol(ptk) || 'Penata, III/c',
       mataPelajaran: isKepsek ? '-' : ptk.mapelUtama || prev.mataPelajaran || '',
       jpViiA: isKepsek ? 0 : 4,
       jpViiB: isKepsek ? 0 : 4,
@@ -453,8 +507,8 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
     const newGuruItems: SKKBMItem[] = guruPTKList
       .filter((ptk) => !existingNIPSet.has(ptk.nip.replace(/\s+/g, '')))
       .map((ptk, idx) => {
-        const namaLengkap = `${ptk.gelarDepan ? ptk.gelarDepan + ' ' : ''}${ptk.namaLengkap}${ptk.gelarBelakang ? ', ' + ptk.gelarBelakang : ''}`;
-        const isKepsek = ptk.jabatan.toLowerCase().includes('kepala sekolah');
+        const namaLengkap = formatPTKFullName(ptk);
+        const isKepsek = (ptk.jabatan || '').toLowerCase().includes('kepala sekolah');
         const defaultJpPerClass = isKepsek ? 0 : 4;
         const subtotal = isKepsek ? 0 : 16;
         const tugas = isKepsek ? 'Kepala Sekolah' : '-';
@@ -465,7 +519,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
           namaGuru: namaLengkap,
           nip: ptk.nip,
           nuptk: ptk.nuptk || '-',
-          golongan: ptk.pangkatGolongan || 'Penata, III/c',
+          golongan: getPTKPangkatGol(ptk) || 'Penata, III/c',
           mataPelajaran: isKepsek ? '-' : ptk.mapelUtama || 'Mata Pelajaran Umum',
           jpKelas: {
             viiA: defaultJpPerClass,
@@ -529,7 +583,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
   // Print Handler via Isolated Print Frame (automatically sets landscape for Lampiran)
   const handlePrintDocument = (mode: SKPrintMode = 'all') => {
     if (!selectedSK) return;
-    const htmlContent = generateSKKBMFullHtml(selectedSK, identitasSekolah, mode);
+    const htmlContent = generateSKKBMFullHtml(selectedSK, syncedIdentitas, mode);
     printHtmlDirectly(htmlContent);
     showToast(
       mode === 'lampiran_only'
@@ -544,7 +598,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
   // Download HTML / Printable PDF ready document
   const handleDownloadHtml = (mode: SKPrintMode = 'all') => {
     if (!selectedSK) return;
-    downloadSKKBMHtmlFile(selectedSK, identitasSekolah, mode);
+    downloadSKKBMHtmlFile(selectedSK, syncedIdentitas, mode);
     showToast('Dokumen SK KBM resmi berhasil diunduh.', 'success');
   };
 
@@ -560,7 +614,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
     try {
       setIsExportingToDrive(true);
 
-      const htmlContent = generateSKKBMFullHtml(selectedSK, identitasSekolah);
+      const htmlContent = generateSKKBMFullHtml(selectedSK, syncedIdentitas);
       const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
       const cleanNo = selectedSK.noSK.replace(/[\/\\?%*:|"<>]/g, '_');
       const fileName = `[SK_KBM]_${cleanNo}_Semester_${selectedSK.semester}_${selectedSK.tahunAjaran.replace('/', '-')}.html`;
@@ -1357,7 +1411,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
             </div>
 
             {/* Quick Pick from PTK Database */}
-            {!editingGuru && guruPTKList.length > 0 && (
+            {guruPTKList.length > 0 && (
               <div className="mb-4 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <label className="block text-slate-600 font-bold text-[11px] uppercase mb-1.5 flex items-center gap-1">
                   <Sparkles className="w-3 h-3 text-amber-600" />
@@ -1376,7 +1430,7 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
                   </option>
                   {guruPTKList.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.namaLengkap} - {p.mapelUtama || p.jabatan}
+                      {formatPTKFullName(p)} - {p.mapelUtama || p.jabatan}
                     </option>
                   ))}
                 </select>
@@ -1914,8 +1968,8 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
                   <div>Pada Tanggal : {tanggalFormatSK}</div>
                   <div className="font-bold mt-1">Kepala Sekolah,</div>
                   <div className="h-14"></div>
-                  <div className="font-bold underline">{identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si'}</div>
-                  <div className="font-mono text-[10px]">NIP. {identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012'}</div>
+                  <div className="font-bold underline">{principalInfo.nama}</div>
+                  <div className="font-mono text-[10px]">NIP. {principalInfo.nip}</div>
                 </div>
               </div>
 
@@ -2057,8 +2111,8 @@ export const SKKBMModule: React.FC<SKKBMModuleProps> = ({
                   <div className="text-left w-64 text-[11px]">
                     <div className="font-bold">Kepala Sekolah,</div>
                     <div className="h-14"></div>
-                    <div className="font-bold underline">{identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si'}</div>
-                    <div className="font-mono text-[10px]">NIP. {identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012'}</div>
+                    <div className="font-bold underline">{principalInfo.nama}</div>
+                    <div className="font-mono text-[10px]">NIP. {principalInfo.nip}</div>
                   </div>
                 </div>
               </div>

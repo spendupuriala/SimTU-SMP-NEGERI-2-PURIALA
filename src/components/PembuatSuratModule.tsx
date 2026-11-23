@@ -46,6 +46,12 @@ import {
   SKKBM,
   SKTugasTambahan,
 } from '../types';
+import {
+  findPTKMatch,
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+} from '../utils/ptkHelpers';
 import { DEFAULT_KODE_KLASIFIKASI } from '../services/googleSheets';
 import {
   DAFTAR_TEMPLATE_SURAT,
@@ -559,17 +565,108 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
   const [formNamaWaliKelas, setFormNamaWaliKelas] = useState<string>('');
   const [formNipWaliKelas, setFormNipWaliKelas] = useState<string>('');
 
+  const principalInfo = useMemo(
+    () => resolvePrincipalInfo(guruPTKList, identitasSekolah),
+    [guruPTKList, identitasSekolah]
+  );
+
+  const syncedIdentitas = useMemo(
+    () => ({
+      ...identitasSekolah,
+      namaKepalaSekolah: principalInfo.nama,
+      nipKepalaSekolah: principalInfo.nip,
+      pangkatKepsek: principalInfo.pangkatGol,
+    }),
+    [identitasSekolah, principalInfo]
+  );
+
   // Penandatangan Form Fields
   const [formPenandatanganTipe, setFormPenandatanganTipe] = useState<PenandatanganTipe>('kepala_sekolah');
-  const [formPenandatanganNama, setFormPenandatanganNama] = useState<string>(identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si');
-  const [formPenandatanganNip, setFormPenandatanganNip] = useState<string>(identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012');
-  const [formPenandatanganPangkat, setFormPenandatanganPangkat] = useState<string>(identitasSekolah.pangkatKepsek || 'Pembina Tk. I, IV/b');
+  const [formPenandatanganNama, setFormPenandatanganNama] = useState<string>(principalInfo.nama);
+  const [formPenandatanganNip, setFormPenandatanganNip] = useState<string>(principalInfo.nip);
+  const [formPenandatanganPangkat, setFormPenandatanganPangkat] = useState<string>(principalInfo.pangkatGol);
   const [formPenandatanganLabel, setFormPenandatanganLabel] = useState<string>('Kepala Sekolah');
 
-  const formatPTKName = (g: GuruPTK) => {
-    const front = g.gelarDepan ? g.gelarDepan.trim() + ' ' : '';
-    const back = g.gelarBelakang ? ', ' + g.gelarBelakang.trim() : '';
-    return front + g.namaLengkap.trim() + back;
+  const formatPTKName = (g: GuruPTK) => formatPTKFullName(g);
+
+  const resolveSuratWithLivePTK = (surat: PembuatSuratRecord): PembuatSuratRecord => {
+    if (!guruPTKList || guruPTKList.length === 0) return surat;
+
+    let nextSubjek = surat.subjekData;
+    if (surat.targetSubjek === 'guru') {
+      const matchedSubjek = findPTKMatch(guruPTKList, {
+        nip: surat.subjekData?.nip,
+        nama: surat.subjekData?.nama,
+      });
+      if (matchedSubjek) {
+        nextSubjek = {
+          ...surat.subjekData,
+          nama: formatPTKFullName(matchedSubjek) || surat.subjekData.nama,
+          nip: matchedSubjek.nip || surat.subjekData.nip,
+          nuptk: matchedSubjek.nuptk || surat.subjekData.nuptk,
+          pangkatGol: getPTKPangkatGol(matchedSubjek) || surat.subjekData.pangkatGol,
+          jabatan: matchedSubjek.jabatan || matchedSubjek.mapelUtama || surat.subjekData.jabatan,
+          tempatLahir: matchedSubjek.tempatLahir || surat.subjekData.tempatLahir,
+          tanggalLahir: matchedSubjek.tanggalLahir || surat.subjekData.tanggalLahir,
+          jenisKelamin: matchedSubjek.jenisKelamin || surat.subjekData.jenisKelamin,
+        };
+      }
+    }
+
+    let nextPenandatangan = surat.penandatangan;
+    if (surat.penandatangan) {
+      const matchedSigner =
+        surat.penandatangan.tipe === 'kepala_sekolah'
+          ? principalInfo.ptk
+          : findPTKMatch(guruPTKList, {
+              nip: surat.penandatangan.nip,
+              nama: surat.penandatangan.nama,
+            });
+      if (matchedSigner) {
+        nextPenandatangan = {
+          ...surat.penandatangan,
+          nama: formatPTKFullName(matchedSigner) || surat.penandatangan.nama,
+          nip: matchedSigner.nip || surat.penandatangan.nip,
+          pangkatGol: getPTKPangkatGol(matchedSigner) || surat.penandatangan.pangkatGol,
+        };
+      } else if (surat.penandatangan.tipe === 'kepala_sekolah') {
+        nextPenandatangan = {
+          ...surat.penandatangan,
+          nama: principalInfo.nama,
+          nip: principalInfo.nip,
+          pangkatGol: principalInfo.pangkatGol,
+        };
+      }
+    }
+
+    const nextDetail = { ...surat.detailSurat };
+    if (nextDetail.namaWakasekKesiswaan || nextDetail.nipWakasekKesiswaan) {
+      const waka = findPTKMatch(guruPTKList, {
+        nip: nextDetail.nipWakasekKesiswaan,
+        nama: nextDetail.namaWakasekKesiswaan,
+      });
+      if (waka) {
+        nextDetail.namaWakasekKesiswaan = formatPTKFullName(waka);
+        nextDetail.nipWakasekKesiswaan = waka.nip || nextDetail.nipWakasekKesiswaan;
+      }
+    }
+    if (nextDetail.namaWaliKelas || nextDetail.nipWaliKelas) {
+      const wali = findPTKMatch(guruPTKList, {
+        nip: nextDetail.nipWaliKelas,
+        nama: nextDetail.namaWaliKelas,
+      });
+      if (wali) {
+        nextDetail.namaWaliKelas = formatPTKFullName(wali);
+        nextDetail.nipWaliKelas = wali.nip || nextDetail.nipWaliKelas;
+      }
+    }
+
+    return {
+      ...surat,
+      subjekData: nextSubjek,
+      penandatangan: nextPenandatangan,
+      detailSurat: nextDetail,
+    };
   };
 
   const getStructuralPTKByTipe = (tipe: PenandatanganTipe) => {
@@ -858,23 +955,19 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     setFormTglSelesaiSkorsing('');
     setFormTglKembaliSekolah('');
     setFormTugasSelamaSkorsing('');
-    setFormNamaWakasekKesiswaan('DISNAWATI, S.Pd.');
-    setFormNipWakasekKesiswaan('19780815 200604 2 018');
+    const wakasekKesiswaanPTK = getStructuralPTKByTipe('wakasek_kesiswaan');
+    setFormNamaWakasekKesiswaan(
+      wakasekKesiswaanPTK ? formatPTKName(wakasekKesiswaanPTK) : 'DISNAWATI, S.Pd.'
+    );
+    setFormNipWakasekKesiswaan(wakasekKesiswaanPTK?.nip || '19780815 200604 2 018');
     setFormNamaWaliKelas('');
     setFormNipWaliKelas('');
     
     // Dynamic Principal lookup from PTK database
-    const principalPTK = getStructuralPTKByTipe('kepala_sekolah');
     setFormPenandatanganTipe('kepala_sekolah');
-    if (principalPTK) {
-      setFormPenandatanganNama(formatPTKName(principalPTK));
-      setFormPenandatanganNip(principalPTK.nip || '');
-      setFormPenandatanganPangkat(principalPTK.pangkatGolongan || '');
-    } else {
-      setFormPenandatanganNama(identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si');
-      setFormPenandatanganNip(identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012');
-      setFormPenandatanganPangkat(identitasSekolah.pangkatKepsek || 'Pembina Tk. I, IV/b');
-    }
+    setFormPenandatanganNama(principalInfo.nama);
+    setFormPenandatanganNip(principalInfo.nip);
+    setFormPenandatanganPangkat(principalInfo.pangkatGol);
     setFormPenandatanganLabel('Kepala Sekolah');
 
     setIsFormModalOpen(true);
@@ -1015,16 +1108,20 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
   };
 
   const handleSelectGuru = (guru: GuruPTK) => {
+    const fullName = formatPTKFullName(guru);
     setFormSelectedSubjek({
       idRef: guru.id,
-      nama: guru.namaLengkap,
+      nama: fullName,
       nip: guru.nip,
       nuptk: guru.nuptk,
-      pangkatGol: guru.pangkatGolongan || 'Penata Muda, III/a',
+      pangkatGol: getPTKPangkatGol(guru) || 'Penata Muda, III/a',
       jabatan: guru.jabatan || guru.mapelUtama || 'Guru Mata Pelajaran',
+      tempatLahir: guru.tempatLahir || '-',
+      tanggalLahir: guru.tanggalLahir || '-',
+      jenisKelamin: guru.jenisKelamin,
       unitKerja: identitasSekolah.namaSekolah || 'SMP NEGERI 2 PURIALA',
     });
-    setFormSearchQuery(guru.namaLengkap);
+    setFormSearchQuery(fullName);
   };
 
   // Change Penandatangan option in Step 5
@@ -1046,13 +1143,13 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     if (ptk) {
       setFormPenandatanganNama(formatPTKName(ptk));
       setFormPenandatanganNip(ptk.nip || '');
-      setFormPenandatanganPangkat(ptk.pangkatGolongan || '');
+      setFormPenandatanganPangkat(getPTKPangkatGol(ptk));
     } else {
       // Fallback
       if (tipe === 'kepala_sekolah') {
-        setFormPenandatanganNama(identitasSekolah.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si');
-        setFormPenandatanganNip(identitasSekolah.nipKepalaSekolah || '19710110 199412 1 0012');
-        setFormPenandatanganPangkat(identitasSekolah.pangkatKepsek || 'Pembina Tk. I, IV/b');
+        setFormPenandatanganNama(principalInfo.nama);
+        setFormPenandatanganNip(principalInfo.nip);
+        setFormPenandatanganPangkat(principalInfo.pangkatGol);
       } else if (tipe === 'an_kepala_sekolah_tu') {
         setFormPenandatanganNama(identitasSekolah.namaKepalaTU || 'Rustam, S.Pd.I');
         setFormPenandatanganNip(identitasSekolah.nipKepalaTU || '19790415 200801 1 014');
@@ -1665,7 +1762,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
 
                           {/* Print / PDF */}
                           <button
-                            onClick={() => printSuratDocument(surat, identitasSekolah)}
+                            onClick={() => printSuratDocument(resolveSuratWithLivePTK(surat), syncedIdentitas)}
                             title="Cetak / Unduh PDF"
                             className="p-1.5 text-slate-600 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
                           >
@@ -1674,7 +1771,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
 
                           {/* Word Export */}
                           <button
-                            onClick={() => downloadSuratAsWordDoc(surat, identitasSekolah)}
+                            onClick={() => downloadSuratAsWordDoc(resolveSuratWithLivePTK(surat), syncedIdentitas)}
                             title="Unduh Microsoft Word (.doc)"
                             className="p-1.5 text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
                           >
@@ -2334,6 +2431,34 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
                           </div>
                         </div>
 
+                        {guruPTKList.length > 0 && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-700 mb-1">
+                              Pilih Cepat Guru Wali Kelas dari Data Guru &amp; PTK
+                            </label>
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                const p = guruPTKList.find((g) => g.id === e.target.value);
+                                if (p) {
+                                  setFormNamaWaliKelas(formatPTKFullName(p));
+                                  setFormNipWaliKelas(p.nip && p.nip !== '-' ? p.nip : '');
+                                }
+                              }}
+                              className="w-full px-3 py-1.5 bg-white border border-rose-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                              <option value="" disabled>
+                                -- Pilih Guru Wali Kelas dari Database PTK --
+                              </option>
+                              {guruPTKList.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {formatPTKFullName(g)} ({g.nip || '-'})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="block text-xs font-medium text-slate-700 mb-1">Nama Guru Wali Kelas</label>
@@ -2520,7 +2645,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
                               const fullName = formatPTKName(ptk);
                               setFormPenandatanganNama(fullName);
                               setFormPenandatanganNip(ptk.nip || '');
-                              setFormPenandatanganPangkat(ptk.pangkatGolongan || '');
+                              setFormPenandatanganPangkat(getPTKPangkatGol(ptk));
                               
                               // Automatically match card tipe and set the correct label
                               const jobLower = (ptk.jabatan || '').toLowerCase();
@@ -2726,7 +2851,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 {/* Print PDF */}
                 <button
-                  onClick={() => printSuratDocument(selectedSuratForPreview, identitasSekolah)}
+                  onClick={() => printSuratDocument(resolveSuratWithLivePTK(selectedSuratForPreview), syncedIdentitas)}
                   className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -2735,7 +2860,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
 
                 {/* Word Export */}
                 <button
-                  onClick={() => downloadSuratAsWordDoc(selectedSuratForPreview, identitasSekolah)}
+                  onClick={() => downloadSuratAsWordDoc(resolveSuratWithLivePTK(selectedSuratForPreview), syncedIdentitas)}
                   className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -2744,7 +2869,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
 
                 {/* Google Drive Upload */}
                 <button
-                  onClick={() => handleSyncToGoogleDrive(selectedSuratForPreview)}
+                  onClick={() => handleSyncToGoogleDrive(resolveSuratWithLivePTK(selectedSuratForPreview))}
                   disabled={isUploadingToDrive}
                   className="inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition disabled:opacity-50"
                 >
@@ -2776,7 +2901,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
               <div className="bg-white text-black p-8 sm:p-12 shadow-2xl rounded max-w-2xl w-full min-h-[297mm] font-serif border border-slate-300 scale-95 origin-top">
                 <div
                   dangerouslySetInnerHTML={{
-                    __html: renderSuratDocumentHTML(selectedSuratForPreview, identitasSekolah)
+                    __html: renderSuratDocumentHTML(resolveSuratWithLivePTK(selectedSuratForPreview), syncedIdentitas)
                       .replace('<!DOCTYPE html>', '')
                       .replace(/<html>|<\/html>|<head>[\s\S]*<\/head>|<body>|<\/body>/g, ''),
                   }}

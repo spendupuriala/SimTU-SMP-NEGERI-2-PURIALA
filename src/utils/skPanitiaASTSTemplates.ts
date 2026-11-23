@@ -19,6 +19,12 @@ import {
 import { LOGO_KABUPATEN_KONAWE_BASE64, LOGO_TUT_WURI_BASE64 } from './skLogos';
 import { formatTanggalIndonesia } from './skTemplates';
 import { getRomanMonth } from './suratTemplates';
+import {
+  formatPTKFullName,
+  getPTKPangkatGol,
+  resolvePrincipalInfo,
+  findPTKMatch,
+} from './ptkHelpers';
 
 export const TEMPLATE_DRIVE_TITLE_SK_PANITIA_ASTS = 'SK Panitia Asesmen Tengah Semester 2026-2027';
 
@@ -137,13 +143,14 @@ export function buildDefaultSusunanPanitiaASTS(
   ptkList: PTK[] = []
 ): SKPanitiaASTSMember[] {
   const result: SKPanitiaASTSMember[] = [];
+  const principal = resolvePrincipalInfo(ptkList, identitas);
 
   // 1. Penanggung Jawab: Kepala Sekolah
   result.push({
     id: 'panitia-pj',
-    nama: identitas.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
-    nip: identitas.nipKepalaSekolah || '19710110 199412 1 0012',
-    pangkatGol: identitas.pangkatKepsek || 'Pembina Tk. I, IV/b',
+    nama: principal.nama,
+    nip: principal.nip,
+    pangkatGol: principal.pangkatGol,
     jabatanDinas: 'Kepala Sekolah',
     jabatanPanitia: 'Penanggung Jawab',
     uraianTugas:
@@ -154,18 +161,19 @@ export function buildDefaultSusunanPanitiaASTS(
   const findPTK = (query: string) =>
     ptkList.find(
       (p) =>
-        p.namaLengkap.toLowerCase().includes(query.toLowerCase()) ||
+        formatPTKFullName(p).toLowerCase().includes(query.toLowerCase()) ||
+        (p.namaLengkap || '').toLowerCase().includes(query.toLowerCase()) ||
         (p.jabatan && p.jabatan.toLowerCase().includes(query.toLowerCase()))
     );
 
   const getPangkat = (p: PTK | null, fallback: string) =>
-    p ? p.pangkatGolongan || p.golongan || fallback : fallback;
+    (p ? getPTKPangkatGol(p) : '') || fallback;
 
   // 2. Ketua Panitia
   const ketuaPTK = findPTK('wakil') || findPTK('kurikulum') || (ptkList[0] || null);
   result.push({
     id: 'panitia-ketua',
-    nama: ketuaPTK ? ketuaPTK.namaLengkap : 'Sudirman, S.Pd.',
+    nama: ketuaPTK ? formatPTKFullName(ketuaPTK) : 'Sudirman, S.Pd.',
     nip: ketuaPTK ? ketuaPTK.nip : '19750512 200212 1 004',
     pangkatGol: getPangkat(ketuaPTK, 'Penata Tk. I, III/d'),
     jabatanDinas: ketuaPTK ? ketuaPTK.jabatan || 'Guru Ahli Muda / Wakasek' : 'Guru / Wakasek Kurikulum',
@@ -178,7 +186,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const sekrPTK = findPTK('hasnawati') || findPTK('tu') || (ptkList[1] || null);
   result.push({
     id: 'panitia-sekretaris',
-    nama: sekrPTK ? sekrPTK.namaLengkap : 'Hasnawati, S.Pd.',
+    nama: sekrPTK ? formatPTKFullName(sekrPTK) : 'Hasnawati, S.Pd.',
     nip: sekrPTK ? sekrPTK.nip : '19820814 200801 2 018',
     pangkatGol: getPangkat(sekrPTK, 'Penata, III/c'),
     jabatanDinas: sekrPTK ? sekrPTK.jabatan || 'Guru Ahli Pertama' : 'Guru Mata Pelajaran',
@@ -191,7 +199,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const bendPTK = findPTK('bendahara') || findPTK('kadek') || (ptkList[2] || null);
   result.push({
     id: 'panitia-bendahara',
-    nama: bendPTK ? bendPTK.namaLengkap : 'Kadek Dewi Astuti, S.Pd.',
+    nama: bendPTK ? formatPTKFullName(bendPTK) : 'Kadek Dewi Astuti, S.Pd.',
     nip: bendPTK ? bendPTK.nip : '19850320 200902 2 006',
     pangkatGol: getPangkat(bendPTK, 'Penata Muda Tk. I, III/b'),
     jabatanDinas: bendPTK ? bendPTK.jabatan || 'Guru Ahli Muda' : 'Bendahara Sekolah / Guru',
@@ -204,7 +212,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const perlPTK = findPTK('rustam') || (ptkList[3] || null);
   result.push({
     id: 'panitia-perlengkapan',
-    nama: perlPTK ? perlPTK.namaLengkap : 'Rustam, S.Pd.',
+    nama: perlPTK ? formatPTKFullName(perlPTK) : 'Rustam, S.Pd.',
     nip: perlPTK ? perlPTK.nip : '19790415 200501 1 009',
     pangkatGol: getPangkat(perlPTK, 'Penata Tk. I, III/d'),
     jabatanDinas: perlPTK ? perlPTK.jabatan || 'Guru Ahli Muda' : 'Guru / Urusan Sarpras',
@@ -217,7 +225,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const penggPTK = findPTK('wahyu') || findPTK('operator') || (ptkList[4] || null);
   result.push({
     id: 'panitia-penggandaan',
-    nama: penggPTK ? penggPTK.namaLengkap : 'Wahyu Saputra, S.Kom.',
+    nama: penggPTK ? formatPTKFullName(penggPTK) : 'Wahyu Saputra, S.Kom.',
     nip: penggPTK ? penggPTK.nip : '19920108 202012 1 007',
     pangkatGol: getPangkat(penggPTK, 'Penata Muda, III/a'),
     jabatanDinas: penggPTK ? penggPTK.jabatan || 'Staf Tata Usaha / Operator' : 'Staf Administrasi / IT',
@@ -230,7 +238,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const pengepPTK = findPTK('citra') || (ptkList[5] || null);
   result.push({
     id: 'panitia-pengepakan',
-    nama: pengepPTK ? pengepPTK.namaLengkap : 'Citra Kirana Lestari, S.Pd.',
+    nama: pengepPTK ? formatPTKFullName(pengepPTK) : 'Citra Kirana Lestari, S.Pd.',
     nip: pengepPTK ? pengepPTK.nip : '19890611 201403 2 005',
     pangkatGol: getPangkat(pengepPTK, 'Penata Muda Tk. I, III/b'),
     jabatanDinas: pengepPTK ? pengepPTK.jabatan || 'Guru' : 'Guru Mata Pelajaran',
@@ -243,7 +251,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const konsPTK = findPTK('anisa') || findPTK('eka') || (ptkList[6] || null);
   result.push({
     id: 'panitia-konsumsi',
-    nama: konsPTK ? konsPTK.namaLengkap : 'Anisa Nur Aini, S.Pd.',
+    nama: konsPTK ? formatPTKFullName(konsPTK) : 'Anisa Nur Aini, S.Pd.',
     nip: konsPTK ? konsPTK.nip : '19910403 201705 2 008',
     pangkatGol: getPangkat(konsPTK, 'Penata Muda, III/a'),
     jabatanDinas: konsPTK ? konsPTK.jabatan || 'Guru' : 'Guru Mata Pelajaran',
@@ -256,7 +264,7 @@ export function buildDefaultSusunanPanitiaASTS(
   const anggPTK = findPTK('bayu') || findPTK('deni') || (ptkList[7] || null);
   result.push({
     id: 'panitia-anggota-1',
-    nama: anggPTK ? anggPTK.namaLengkap : 'Bayu Saputra, S.Pd.',
+    nama: anggPTK ? formatPTKFullName(anggPTK) : 'Bayu Saputra, S.Pd.',
     nip: anggPTK ? anggPTK.nip : '19931122 201903 1 006',
     pangkatGol: getPangkat(anggPTK, 'Penata Muda, III/a'),
     jabatanDinas: anggPTK ? anggPTK.jabatan || 'Guru' : 'Guru Mata Pelajaran',
@@ -266,6 +274,38 @@ export function buildDefaultSusunanPanitiaASTS(
   });
 
   return result;
+}
+
+/**
+ * Selaraskan daftar anggota panitia ASTS dengan Data Guru & PTK terbaru
+ */
+export function syncSKPanitiaMembersWithPTK(
+  members: SKPanitiaASTSMember[],
+  ptkList: PTK[],
+  identitas: IdentitasSekolah
+): SKPanitiaASTSMember[] {
+  const principal = resolvePrincipalInfo(ptkList, identitas);
+  return (members || []).map((member) => {
+    if (member.jabatanPanitia === 'Penanggung Jawab') {
+      return {
+        ...member,
+        nama: principal.nama,
+        nip: principal.nip,
+        pangkatGol: principal.pangkatGol || member.pangkatGol,
+      };
+    }
+    const matched = findPTKMatch(ptkList, { nip: member.nip, nama: member.nama });
+    if (!matched) return member;
+    const latestName = formatPTKFullName(matched);
+    const latestPangkat = getPTKPangkatGol(matched);
+    return {
+      ...member,
+      nama: latestName || member.nama,
+      nip: matched.nip && matched.nip !== '-' ? matched.nip : member.nip,
+      pangkatGol: latestPangkat || member.pangkatGol,
+      jabatanDinas: matched.jabatan || member.jabatanDinas,
+    };
+  });
 }
 
 /**

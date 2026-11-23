@@ -44,6 +44,14 @@ import {
   scanAllGuruBerkasFromDrive,
 } from '../services/googleDrive';
 
+import {
+  formatPTKFullName,
+  getPTKPangkatGol,
+  mergePTKListsPreservingDetails,
+  markPTKLocalEdited,
+  markPTKSyncedToSheet,
+} from '../utils/ptkHelpers';
+
 interface GuruPTKModuleProps {
   guruList: GuruPTK[];
   onAdd: (g: GuruPTK) => void;
@@ -55,8 +63,10 @@ interface GuruPTKModuleProps {
   googleToken?: string | null;
   isGoogleConnected?: boolean;
   isGoogleLoading?: boolean;
+  isDriveDataLoaded?: boolean;
   onConnectGoogle?: () => void;
-  onBatchUpdate?: (newList: GuruPTK[]) => void;
+  onBatchUpdate?: (newList: GuruPTK[], options?: { fromDriveSync?: boolean }) => void;
+  onSyncSnapshotNow?: () => Promise<void> | void;
   guruSheetSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   guruSheetInfo?: { fileName: string; webViewLink?: string; lastUpdated?: string } | null;
   onSheetSynced?: (info: { fileName: string; webViewLink?: string; lastUpdated?: string }) => void;
@@ -86,8 +96,10 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
   googleToken,
   isGoogleConnected,
   isGoogleLoading,
+  isDriveDataLoaded,
   onConnectGoogle,
   onBatchUpdate,
+  onSyncSnapshotNow,
   guruSheetSyncStatus,
   guruSheetInfo,
   onSheetSynced,
@@ -137,7 +149,7 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
       const scanResult = await scanAllGuruBerkasFromDrive(googleToken, guruList);
       if (scanResult.success && scanResult.data) {
         if (onBatchUpdate) {
-          onBatchUpdate(scanResult.data);
+          onBatchUpdate(scanResult.data, { fromDriveSync: false });
         }
         if (!silent) {
           showNotification(
@@ -156,13 +168,13 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
     }
   };
 
-  // Run auto-scan once when Google Drive is connected
+  // Run auto-scan once when Google Drive is connected AND initial archive load finished
   useEffect(() => {
-    if (isGoogleConnected && googleToken && !hasAutoScannedRef.current) {
+    if (isGoogleConnected && googleToken && isDriveDataLoaded && !hasAutoScannedRef.current) {
       hasAutoScannedRef.current = true;
       handleAutoScanBerkas(true);
     }
-  }, [isGoogleConnected, googleToken]);
+  }, [isGoogleConnected, googleToken, isDriveDataLoaded]);
 
   // File Upload inside Berkas Modal
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -229,7 +241,18 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
 
   const handleOpenEdit = (item: GuruPTK) => {
     setEditingGuru(item);
-    setFormData({ ...item });
+    const unifiedGol = getPTKPangkatGol(item, '');
+    const unifiedTmt = item.tmtPengangkatan || item.tmtKerja || '2015-01-01';
+    setFormData({
+      ...item,
+      namaLengkap: formatPTKFullName(item),
+      gelarDepan: '',
+      gelarBelakang: '',
+      golongan: unifiedGol,
+      pangkatGolongan: unifiedGol,
+      tmtPengangkatan: unifiedTmt,
+      tmtKerja: unifiedTmt,
+    });
     setIsAddModalOpen(true);
   };
 
@@ -240,20 +263,43 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
       return;
     }
 
+    const normalizedGol = (formData.golongan || formData.pangkatGolongan || '-').trim();
+    const normalizedTmt = (formData.tmtPengangkatan || formData.tmtKerja || '2015-01-01').trim();
+    const normalizedNama = formData.namaLengkap.trim();
+
+    markPTKLocalEdited();
+
     if (editingGuru) {
-      onUpdate({ ...editingGuru, ...formData } as GuruPTK);
-      showNotification(`Data ${formData.namaLengkap} berhasil diperbarui.`, 'success');
+      const updatedGuru: GuruPTK = {
+        ...editingGuru,
+        ...formData,
+        namaLengkap: normalizedNama,
+        gelarDepan: '',
+        gelarBelakang: '',
+        nip: (formData.nip || '-').trim() || '-',
+        nuptk: (formData.nuptk || '-').trim() || '-',
+        golongan: normalizedGol,
+        pangkatGolongan: normalizedGol,
+        tmtPengangkatan: normalizedTmt,
+        tmtKerja: normalizedTmt,
+      };
+      onUpdate(updatedGuru);
+      showNotification(`Data ${updatedGuru.namaLengkap} berhasil diperbarui & disinkronkan ke semua menu.`, 'success');
     } else {
       const newGuru: GuruPTK = {
         id: `PTK-${Date.now()}`,
-        namaLengkap: formData.namaLengkap || '',
-        nip: formData.nip || '-',
-        nuptk: formData.nuptk || '-',
+        namaLengkap: normalizedNama,
+        gelarDepan: '',
+        gelarBelakang: '',
+        nip: (formData.nip || '-').trim() || '-',
+        nuptk: (formData.nuptk || '-').trim() || '-',
         jenisPTK: (formData.jenisPTK as any) || 'Guru Mapel',
         statusKepegawaian: (formData.statusKepegawaian as any) || 'PNS',
-        golongan: formData.golongan || 'Penata, III/c',
+        golongan: normalizedGol || 'Penata, III/c',
+        pangkatGolongan: normalizedGol || 'Penata, III/c',
         jabatan: formData.jabatan || 'Guru',
-        tmtPengangkatan: formData.tmtPengangkatan || '2020-01-01',
+        tmtPengangkatan: normalizedTmt || '2020-01-01',
+        tmtKerja: normalizedTmt || '2020-01-01',
         pendidikanTerakhir: formData.pendidikanTerakhir || 'S1',
         jurusan: formData.jurusan || 'Pendidikan',
         statusSertifikasi: (formData.statusSertifikasi as any) || 'Belum Sertifikasi',
@@ -297,6 +343,10 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
     try {
       setIsSendingToSheet(true);
       const res = await saveGuruPTKDataToDrive(googleToken, guruList);
+      markPTKSyncedToSheet();
+      if (onSyncSnapshotNow) {
+        await onSyncSnapshotNow();
+      }
       const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
       setLastSyncTime(timeStr);
       if (res.webViewLink) {
@@ -310,7 +360,7 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
         });
       }
       showNotification(
-        `Berhasil mengirim ${guruList.length} data ke Google Sheet "${res.fileName}" (Tab: ${res.sheetName})!`,
+        `Berhasil mengirim ${guruList.length} data ke Google Sheet "${res.fileName}" (Tab: ${res.sheetName}) & mengunci perubahan di Drive!`,
         'success'
       );
     } catch (error: any) {
@@ -333,6 +383,10 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
     try {
       setIsSyncingDrive(true);
       const res = await saveGuruPTKDataToDrive(googleToken, guruList);
+      markPTKSyncedToSheet();
+      if (onSyncSnapshotNow) {
+        await onSyncSnapshotNow();
+      }
       const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
       setLastSyncTime(timeStr);
       if (res.webViewLink) {
@@ -368,18 +422,20 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
 
     try {
       setIsPullingDrive(true);
-      const res = await loadGuruPTKDataFromDrive(googleToken);
+      const res = await loadGuruPTKDataFromDrive(googleToken, guruList);
       if (res.webViewLink) {
         setSheetWebViewLink(res.webViewLink);
       }
       if (res.data && res.data.length > 0) {
+        markPTKSyncedToSheet();
+        const merged = mergePTKListsPreservingDetails(res.data, guruList);
         if (onBatchUpdate) {
-          onBatchUpdate(res.data);
+          onBatchUpdate(merged, { fromDriveSync: true });
         }
         const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
         setLastSyncTime(timeStr);
         showNotification(
-          `Berhasil menarik ${res.data.length} data Guru & PTK dari Google Sheet "${res.sourceName}"!`,
+          `Berhasil menarik ${merged.length} data Guru & PTK terbaru dari Google Sheet "${res.sourceName}"!`,
           'success'
         );
       } else {
@@ -586,14 +642,14 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
     try {
       const dataToExport = guruList.map((g, idx) => ({
         'No': idx + 1,
-        'Nama Lengkap & Gelar': g.namaLengkap,
+        'Nama Lengkap & Gelar': formatPTKFullName(g),
         'NIP': g.nip || '-',
         'NUPTK': g.nuptk || '-',
         'Jenis PTK': g.jenisPTK,
         'Status Kepegawaian': g.statusKepegawaian,
-        'Golongan / Ruang': g.golongan,
+        'Golongan / Ruang': getPTKPangkatGol(g),
         'Jabatan / Tugas': g.jabatan,
-        'TMT Pengangkatan': g.tmtPengangkatan || '-',
+        'TMT Pengangkatan': g.tmtPengangkatan || g.tmtKerja || '-',
         'Pendidikan Terakhir': g.pendidikanTerakhir || '-',
         'Jurusan / Prodi': g.jurusan || '-',
         'Status Sertifikasi': g.statusSertifikasi,
@@ -634,12 +690,12 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
   const exportCSV = () => {
     const headers = ['Nama Lengkap', 'NIP', 'NUPTK', 'Jenis PTK', 'Status Kepegawaian', 'Golongan', 'Jabatan', 'Pendidikan', 'Sertifikasi', 'No HP', 'Jumlah Berkas'];
     const rows = guruList.map((g) => [
-      `"${g.namaLengkap}"`,
+      `"${formatPTKFullName(g)}"`,
       `"${g.nip}"`,
       `"${g.nuptk}"`,
       `"${g.jenisPTK}"`,
       `"${g.statusKepegawaian}"`,
-      `"${g.golongan}"`,
+      `"${getPTKPangkatGol(g)}"`,
       `"${g.jabatan}"`,
       `"${g.pendidikanTerakhir}"`,
       `"${g.statusSertifikasi}"`,
@@ -950,7 +1006,7 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
                   </td>
                   <td className="py-3 px-3.5">
                     <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <span>{item.namaLengkap}</span>
+                      <span>{formatPTKFullName(item)}</span>
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">NIP: {item.nip}</div>
                     {item.nuptk && item.nuptk !== '-' && (
@@ -969,7 +1025,7 @@ export const GuruPTKModule: React.FC<GuruPTKModuleProps> = ({
                     >
                       {item.statusKepegawaian}
                     </span>
-                    <div className="text-[11px] text-slate-700 font-semibold mt-0.5">{item.golongan}</div>
+                    <div className="text-[11px] text-slate-700 font-semibold mt-0.5">{getPTKPangkatGol(item)}</div>
                   </td>
                   <td className="py-3 px-3.5">
                     <div className="font-semibold text-slate-800">{item.jenisPTK}</div>

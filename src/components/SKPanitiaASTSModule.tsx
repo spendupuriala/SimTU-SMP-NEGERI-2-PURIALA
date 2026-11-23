@@ -51,10 +51,12 @@ import {
   DEFAULT_MEMPERHATIKAN_SK_PANITIA_ASTS,
   generateNomorSuratPanitiaASTS,
   buildDefaultSusunanPanitiaASTS,
+  syncSKPanitiaMembersWithPTK,
   generateSKPanitiaASTSFullHtml,
   downloadSKPanitiaASTSHtmlFile,
   printSKPanitiaASTSDirectly,
 } from '../utils/skPanitiaASTSTemplates';
+import { formatPTKFullName, getPTKPangkatGol } from '../utils/ptkHelpers';
 
 /**
  * Mencari nomor urut surat keluar terakhir (tertinggi).
@@ -285,10 +287,21 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
 
   const [susunanPanitia, setSusunanPanitia] = useState<SKPanitiaASTSMember[]>(() => {
     if (savedSK?.susunanPanitia && savedSK.susunanPanitia.length > 0) {
-      return savedSK.susunanPanitia;
+      return syncSKPanitiaMembersWithPTK(savedSK.susunanPanitia, guruPTKList, identitasSekolah);
     }
     return buildDefaultSusunanPanitiaASTS(identitasSekolah, guruPTKList);
   });
+
+  useEffect(() => {
+    if (!guruPTKList || guruPTKList.length === 0) return;
+    setSusunanPanitia((prev) => {
+      const synced = syncSKPanitiaMembersWithPTK(prev, guruPTKList, identitasSekolah);
+      if (JSON.stringify(synced) !== JSON.stringify(prev)) {
+        return synced;
+      }
+      return prev;
+    });
+  }, [guruPTKList, identitasSekolah]);
 
   // Drive Template Sync State (STRICTLY READ-ONLY)
   const [isSyncingTemplate, setIsSyncingTemplate] = useState<boolean>(false);
@@ -580,9 +593,9 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
 
     setPanitiaForm((prev) => ({
       ...prev,
-      nama: ptk.namaLengkap,
+      nama: formatPTKFullName(ptk),
       nip: ptk.nip || '-',
-      pangkatGol: ptk.pangkatGol || '-',
+      pangkatGol: getPTKPangkatGol(ptk) || '-',
       jabatanDinas: ptk.jabatan || 'Guru Mata Pelajaran',
     }));
   };
@@ -1537,7 +1550,7 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
                     </option>
                     {guruPTKList.map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.namaLengkap} {g.nip ? `(NIP: ${g.nip})` : ''} - {g.jabatan || 'Guru'}
+                        {formatPTKFullName(g)} {g.nip ? `(NIP: ${g.nip})` : ''} - {g.jabatan || 'Guru'}
                       </option>
                     ))}
                   </select>

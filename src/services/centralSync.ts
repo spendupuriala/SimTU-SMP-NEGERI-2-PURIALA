@@ -29,6 +29,12 @@ import {
   searchAllDriveSpreadsheets,
 } from './googleSheets';
 import { invalidateGoogleAuth } from './googleAuth';
+import {
+  mergePTKListsPreservingDetails,
+  syncIdentitasWithPTK,
+  hasUnsyncedLocalPTKEdits,
+  markPTKSyncedToSheet,
+} from '../utils/ptkHelpers';
 
 const DRIVE_API_URL = 'https://www.googleapis.com/drive/v3';
 
@@ -93,7 +99,7 @@ export const syncAllModulesToSuratKeluar = (
         sifat: 'Biasa',
         lampiran: '-',
         pengonsep: 'Tata Usaha',
-        penandatangan: identitasSekolah?.kepalaSekolah || 'Kepala Sekolah',
+        penandatangan: identitasSekolah?.namaKepalaSekolah || 'Kepala Sekolah',
         nipPenandatangan: identitasSekolah?.nipKepalaSekolah || '-',
         statusVerifikasi: 'Sudah Dikirim',
         statusDrive: 'Tersimpan',
@@ -118,7 +124,7 @@ export const syncAllModulesToSuratKeluar = (
         sifat: 'Biasa',
         lampiran: '-',
         pengonsep: 'Tata Usaha',
-        penandatangan: ps.penandatangan?.nama || identitasSekolah?.kepalaSekolah || 'Kepala Sekolah',
+        penandatangan: ps.penandatangan?.nama || identitasSekolah?.namaKepalaSekolah || 'Kepala Sekolah',
         nipPenandatangan: ps.penandatangan?.nip || identitasSekolah?.nipKepalaSekolah || '-',
         statusVerifikasi: ps.status === 'Terbit' ? 'Sudah Dikirim' : 'Draf',
         statusDrive: 'Tersimpan',
@@ -505,25 +511,69 @@ export const runCentralSync = async (
       }
     }
 
-    // C. DATA GURU & PTK (Read from Sheet if found)
+    // C. DATA GURU & PTK (Read from Sheet "Data Guru & PTK" first)
     let foundPTKSheet = false;
-    for (const ss of driveSpreadsheets) {
-      const tabName = findTab(ss.sheetNames, ['DATA PTK', 'DATA GURU', 'GURU & PTK', 'PTK', 'GURU', 'Kepegawaian', 'Pegawai', 'GTK', 'Dapodik PTK', 'DAPODIK']);
-      if (tabName) {
-        try {
-          const rawRows = await readSheetData(accessToken, ss.id, tabName);
-          const parsed = parseGuruPTKFromRows(rawRows);
-          if (parsed.ptkList && parsed.ptkList.length > 0) {
-            workingState.guruPTK = parsed.ptkList;
-            foundPTKSheet = true;
-            moduleSources.guruPTK = {
-              pulled: parsed.ptkList.length,
-              source: `Google Sheet "${ss.name}" [Tab: ${tabName}]`,
-            };
-            break;
+    const sortedSpreadsheetsForPTK = [...driveSpreadsheets].sort((a, b) => {
+      const score = (name: string) => {
+        const nl = (name || '').toLowerCase().trim();
+        if (nl === 'data guru & ptk') return 3;
+        if (nl === 'data_guru_ptk' || nl.includes('data guru')) return 2;
+        if (nl.includes('ptk') || nl.includes('guru')) return 1;
+        return 0;
+      };
+      return score(b.name) - score(a.name);
+    });
+
+    if (hasUnsyncedLocalPTKEdits() && currentState.guruPTK && currentState.guruPTK.length > 0) {
+      workingState.guruPTK = currentState.guruPTK;
+      workingState.identitasSekolah = syncIdentitasWithPTK(
+        workingState.identitasSekolah,
+        workingState.guruPTK
+      );
+      moduleSources.guruPTK = {
+        pulled: workingState.guruPTK.length,
+        source: 'Perubahan Lokal Terbaru (Menunggu Kirim ke Sheet)',
+      };
+    } else {
+      for (const ss of sortedSpreadsheetsForPTK) {
+        const tabName = findTab(ss.sheetNames, [
+          'DATA PTK',
+          'Data Guru & PTK',
+          'DATA GURU & PTK',
+          'DATA GURU',
+          'GURU & PTK',
+          'PTK',
+          'GURU',
+          'Kepegawaian',
+          'Pegawai',
+          'GTK',
+          'Dapodik PTK',
+          'DAPODIK',
+        ]);
+        if (tabName) {
+          try {
+            const rawRows = await readSheetData(accessToken, ss.id, tabName);
+            const parsed = parseGuruPTKFromRows(rawRows);
+            if (parsed.ptkList && parsed.ptkList.length > 0) {
+              workingState.guruPTK = mergePTKListsPreservingDetails(
+                parsed.ptkList,
+                currentState.guruPTK || workingState.guruPTK || []
+              );
+              workingState.identitasSekolah = syncIdentitasWithPTK(
+                workingState.identitasSekolah,
+                workingState.guruPTK
+              );
+              foundPTKSheet = true;
+              markPTKSyncedToSheet();
+              moduleSources.guruPTK = {
+                pulled: workingState.guruPTK.length,
+                source: `Google Sheet "${ss.name}" [Tab: ${tabName}]`,
+              };
+              break;
+            }
+          } catch (e) {
+            console.warn(`Failed reading PTK sheet ${ss.name}:`, e);
           }
-        } catch (e) {
-          console.warn(`Failed reading PTK sheet ${ss.name}:`, e);
         }
       }
     }
@@ -743,10 +793,19 @@ export const runCentralSync = async (
       workingState.suratKeluar = nonMockSuratKeluar;
     }
 
-    const nonMockPTK = (workingState.guruPTK || []).filter((p) => !isMockPTK(p));
-    if (nonMockPTK.length > 0) {
-      workingState.guruPTK = nonMockPTK;
+    // Only filter legacy hardcoded mock PTK when neither Sheet nor Master Backup provided PTK
+    if (!foundPTKSheet && !masterSnapshotFound) {
+      const nonMockPTK = (workingState.guruPTK || []).filter((p) => !isMockPTK(p));
+      if (nonMockPTK.length > 0) {
+        workingState.guruPTK = nonMockPTK;
+      }
     }
+
+    // Ensure identitasSekolah stays in sync with pulled PTK data
+    workingState.identitasSekolah = syncIdentitasWithPTK(
+      workingState.identitasSekolah,
+      workingState.guruPTK || []
+    );
 
     const nonMockSiswa = (workingState.siswa || []).filter((s) => !isMockSiswa(s));
     if (nonMockSiswa.length > 0) {

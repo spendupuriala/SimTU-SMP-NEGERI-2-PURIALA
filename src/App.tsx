@@ -65,12 +65,30 @@ import {
   loadSuratTugasDataFromDrive,
   loadPembuatSuratDataFromDrive,
   saveGuruPTKDataToDrive,
+  loadGuruPTKDataFromDrive,
 } from './services/googleDrive';
 import { runCentralSync } from './services/centralSync';
 import { notifyGlobalSync, subscribeToGlobalSync } from './services/globalSync';
+import {
+  syncIdentitasWithPTK,
+  mergePTKListsPreservingDetails,
+  hasUnsyncedLocalPTKEdits,
+  markPTKLocalEdited,
+  markPTKSyncedToSheet,
+} from './utils/ptkHelpers';
 
 export default function App() {
-  const [data, setData] = useState<DatabaseState>(getStoredData());
+  const [data, setData] = useState<DatabaseState>(() => {
+    const initial = getStoredData();
+    return {
+      ...initial,
+      identitasSekolah: syncIdentitasWithPTK(initial.identitasSekolah, initial.guruPTK || []),
+    };
+  });
+  const latestDataRef = React.useRef<DatabaseState>(data);
+  useEffect(() => {
+    latestDataRef.current = data;
+  }, [data]);
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -214,7 +232,7 @@ export default function App() {
     return () => unsubscribe();
   }, [googleUser]);
 
-  // Load Surat Tugas and Pembuat Surat archives from Google Drive when connected
+  // Load Surat Tugas, Pembuat Surat, and Data Guru & PTK from Google Drive / Sheet when connected
   useEffect(() => {
     if (!googleToken) {
       setIsDriveDataLoaded(false);
@@ -225,14 +243,19 @@ export default function App() {
     const loadArchives = async () => {
       try {
         setIsSyncing(true);
-        const [driveSuratTugas, drivePembuatSurat] = await Promise.all([
+        const hasLocalUnsyncedPTK = hasUnsyncedLocalPTKEdits();
+        const [driveSuratTugas, drivePembuatSurat, drivePTKRes] = await Promise.all([
           loadSuratTugasDataFromDrive(googleToken),
           loadPembuatSuratDataFromDrive(googleToken),
+          loadGuruPTKDataFromDrive(googleToken, latestDataRef.current.guruPTK).catch(() => null),
         ]);
 
         if (!active) return;
 
         let hasChanges = false;
+        let shouldPushLocalPTKToSheet = false;
+        let snapshotToPush: GuruPTK[] = latestDataRef.current.guruPTK;
+
         setData((prev) => {
           const updatedData = { ...prev };
 
@@ -250,7 +273,19 @@ export default function App() {
             hasChanges = true;
           }
 
-          if (hasChanges) {
+          if (hasLocalUnsyncedPTK) {
+            // Preserve local PTK edits that haven't been pushed to Sheet yet
+            shouldPushLocalPTKToSheet = true;
+            snapshotToPush = prev.guruPTK || [];
+            updatedData.identitasSekolah = syncIdentitasWithPTK(updatedData.identitasSekolah, updatedData.guruPTK || []);
+          } else if (drivePTKRes && Array.isArray(drivePTKRes.data) && drivePTKRes.data.length > 0) {
+            updatedData.guruPTK = mergePTKListsPreservingDetails(drivePTKRes.data, prev.guruPTK || []);
+            updatedData.identitasSekolah = syncIdentitasWithPTK(updatedData.identitasSekolah, updatedData.guruPTK);
+            markPTKSyncedToSheet();
+            hasChanges = true;
+          }
+
+          if (hasChanges || shouldPushLocalPTKToSheet) {
             updatedData.suratKeluar = syncAllModulesToSuratKeluar(
               updatedData.suratKeluar || [],
               updatedData.suratTugas || [],
@@ -258,13 +293,28 @@ export default function App() {
               updatedData.identitasSekolah
             );
             saveStoredData(updatedData);
+            latestDataRef.current = updatedData;
             return updatedData;
           }
           return prev;
         });
 
+        if (shouldPushLocalPTKToSheet && snapshotToPush.length > 0) {
+          saveGuruPTKDataToDrive(googleToken, snapshotToPush)
+            .then((res) => {
+              markPTKSyncedToSheet();
+              setGuruSheetSyncStatus('synced');
+              setGuruSheetInfo({
+                fileName: res.fileName,
+                webViewLink: res.webViewLink,
+                lastUpdated: res.lastUpdated,
+              });
+            })
+            .catch((e) => console.warn('Push pending local PTK failed on load:', e));
+        }
+
         if (hasChanges) {
-          showToast('Arsip Surat Tugas dan Pembuat Surat diselaraskan dari Google Drive!', 'success');
+          showToast('Data Guru & PTK serta Arsip Surat diselaraskan dari Google Drive!', 'success');
         }
       } catch (err: any) {
         console.warn('Error pulling archives from Google Drive:', err);
@@ -355,13 +405,16 @@ export default function App() {
         setGoogleToken(res.accessToken);
         await refreshQuota(res.accessToken);
 
-        // Safely pull existing archives from Google Drive folder 07_ARSIP_DOKUMEN_SURAT first
-        const [driveSuratTugas, drivePembuatSurat] = await Promise.all([
+        // Safely pull existing archives & Data Guru & PTK from Google Drive / Sheet first
+        const hasLocalUnsyncedPTK = hasUnsyncedLocalPTKEdits();
+        const [driveSuratTugas, drivePembuatSurat, drivePTKRes] = await Promise.all([
           loadSuratTugasDataFromDrive(res.accessToken),
           loadPembuatSuratDataFromDrive(res.accessToken),
+          loadGuruPTKDataFromDrive(res.accessToken, latestDataRef.current.guruPTK).catch(() => null),
         ]);
 
-        let syncedSnapshot: DatabaseState = data;
+        let syncedSnapshot: DatabaseState = latestDataRef.current;
+        let shouldPushLocalPTK = false;
         setData((prev) => {
           let hasChanges = false;
           const updatedData = { ...prev };
@@ -380,6 +433,17 @@ export default function App() {
             hasChanges = true;
           }
 
+          if (hasLocalUnsyncedPTK) {
+            shouldPushLocalPTK = true;
+            updatedData.identitasSekolah = syncIdentitasWithPTK(updatedData.identitasSekolah, updatedData.guruPTK || []);
+            hasChanges = true;
+          } else if (drivePTKRes && Array.isArray(drivePTKRes.data) && drivePTKRes.data.length > 0) {
+            updatedData.guruPTK = mergePTKListsPreservingDetails(drivePTKRes.data, prev.guruPTK || []);
+            updatedData.identitasSekolah = syncIdentitasWithPTK(updatedData.identitasSekolah, updatedData.guruPTK);
+            markPTKSyncedToSheet();
+            hasChanges = true;
+          }
+
           if (hasChanges) {
             updatedData.suratKeluar = syncAllModulesToSuratKeluar(
               updatedData.suratKeluar || [],
@@ -389,11 +453,26 @@ export default function App() {
             );
             saveStoredData(updatedData);
             syncedSnapshot = updatedData;
+            latestDataRef.current = updatedData;
             return updatedData;
           }
           syncedSnapshot = prev;
           return prev;
         });
+
+        if (shouldPushLocalPTK && syncedSnapshot.guruPTK?.length > 0) {
+          saveGuruPTKDataToDrive(res.accessToken, syncedSnapshot.guruPTK)
+            .then((sheetRes) => {
+              markPTKSyncedToSheet();
+              setGuruSheetSyncStatus('synced');
+              setGuruSheetInfo({
+                fileName: sheetRes.fileName,
+                webViewLink: sheetRes.webViewLink,
+                lastUpdated: sheetRes.lastUpdated,
+              });
+            })
+            .catch((e) => console.warn('Push pending PTK failed on connect:', e));
+        }
 
         // Immediately sync to TATA USAHA folder with the latest integrated state
         await syncLiveDatabaseToTataUsahaFolder(res.accessToken, syncedSnapshot);
@@ -907,47 +986,64 @@ export default function App() {
 
   // PTK CRUD (Every change automatically records to Google Sheet "Data Guru & PTK")
   const handleAddGuru = (guru: GuruPTK) => {
+    markPTKLocalEdited();
     pendingGuruSheetSyncRef.current = true;
     updateData(
-      (prev) => ({
-        ...prev,
-        guruPTK: [guru, ...prev.guruPTK],
-      }),
+      (prev) => {
+        const nextGuru = [guru, ...prev.guruPTK];
+        return {
+          ...prev,
+          guruPTK: nextGuru,
+          identitasSekolah: syncIdentitasWithPTK(prev.identitasSekolah, nextGuru),
+        };
+      },
       'Data Guru & PTK',
       'CREATE'
     );
   };
 
   const handleUpdateGuru = (guru: GuruPTK) => {
+    markPTKLocalEdited();
     pendingGuruSheetSyncRef.current = true;
     updateData(
-      (prev) => ({
-        ...prev,
-        guruPTK: prev.guruPTK.map((g) => (g.id === guru.id ? guru : g)),
-      }),
+      (prev) => {
+        const nextGuru = prev.guruPTK.map((g) => (g.id === guru.id ? guru : g));
+        return {
+          ...prev,
+          guruPTK: nextGuru,
+          identitasSekolah: syncIdentitasWithPTK(prev.identitasSekolah, nextGuru),
+        };
+      },
       'Data Guru & PTK',
       'UPDATE'
     );
   };
 
   const handleDeleteGuru = (id: string) => {
+    markPTKLocalEdited();
     pendingGuruSheetSyncRef.current = true;
     updateData(
-      (prev) => ({
-        ...prev,
-        guruPTK: prev.guruPTK.filter((g) => g.id !== id),
-      }),
+      (prev) => {
+        const nextGuru = prev.guruPTK.filter((g) => g.id !== id);
+        return {
+          ...prev,
+          guruPTK: nextGuru,
+          identitasSekolah: syncIdentitasWithPTK(prev.identitasSekolah, nextGuru),
+        };
+      },
       'Data Guru & PTK',
       'UPDATE'
     );
   };
 
   const handleReorderGuru = (newList: GuruPTK[]) => {
+    markPTKLocalEdited();
     pendingGuruSheetSyncRef.current = true;
     updateData(
       (prev) => ({
         ...prev,
         guruPTK: newList,
+        identitasSekolah: syncIdentitasWithPTK(prev.identitasSekolah, newList),
       }),
       'Data Guru & PTK',
       'UPDATE'
@@ -970,7 +1066,11 @@ export default function App() {
     setGuruSheetSyncStatus('syncing');
     guruSheetSyncTimerRef.current = setTimeout(async () => {
       try {
-        const res = await saveGuruPTKDataToDrive(googleToken, data.guruPTK);
+        const currentSnapshot = latestDataRef.current;
+        const res = await saveGuruPTKDataToDrive(googleToken, currentSnapshot.guruPTK);
+        markPTKSyncedToSheet();
+        // Also refresh master JSON snapshot in Drive immediately so backup stays 100% consistent
+        await syncLiveDatabaseToTataUsahaFolder(googleToken, currentSnapshot).catch(() => null);
         setGuruSheetSyncStatus('synced');
         setGuruSheetInfo({
           fileName: res.fileName,
@@ -1216,6 +1316,7 @@ export default function App() {
                 onUpdate={handleUpdateSuratKeluar}
                 onDelete={handleDeleteSuratKeluar}
                 identitasSekolah={data.identitasSekolah}
+                guruPTKList={data.guruPTK}
                 googleUser={googleUser}
                 googleToken={googleToken}
                 isGoogleConnected={isGoogleConnected}
@@ -1404,6 +1505,7 @@ export default function App() {
                 googleToken={googleToken}
                 isGoogleConnected={isGoogleConnected}
                 isGoogleLoading={isGoogleLoading}
+                isDriveDataLoaded={isDriveDataLoaded}
                 onConnectGoogle={handleConnectGoogle}
                 guruSheetSyncStatus={guruSheetSyncStatus}
                 guruSheetInfo={guruSheetInfo}
@@ -1411,13 +1513,29 @@ export default function App() {
                   setGuruSheetInfo(info);
                   setGuruSheetSyncStatus('synced');
                 }}
-                onBatchUpdate={(newList) => {
+                onSyncSnapshotNow={async () => {
+                  if (googleToken) {
+                    await syncLiveDatabaseToTataUsahaFolder(googleToken, latestDataRef.current).catch(() => null);
+                  }
+                }}
+                onBatchUpdate={(newList, options) => {
+                  if (options?.fromDriveSync) {
+                    markPTKSyncedToSheet();
+                  } else {
+                    markPTKLocalEdited();
+                  }
                   updateData(
-                    (prev) => ({ ...prev, guruPTK: newList }),
+                    (prev) => ({
+                      ...prev,
+                      guruPTK: newList,
+                      identitasSekolah: syncIdentitasWithPTK(prev.identitasSekolah, newList),
+                    }),
                     'Data Guru & PTK',
                     'DRIVE_SYNC'
                   );
-                  showToast(`Berhasil memperbarui ${newList.length} data Guru & PTK dari Google Drive!`, 'success');
+                  if (options?.fromDriveSync) {
+                    showToast(`Berhasil memperbarui ${newList.length} data Guru & PTK dari Google Drive!`, 'success');
+                  }
                 }}
               />
             )}

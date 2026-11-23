@@ -1823,11 +1823,24 @@ export const parseGuruPTKFromRows = (rawRows: string[][]): { headers: string[]; 
   const headers = (rawRows[headerRowIndex] || []).map((h) => String(h || '').trim());
   const dataRows = rawRows.slice(headerRowIndex + 1);
 
-  const findColIndex = (keywords: string[]): number => {
-    return headers.findIndex((h) => {
-      const lower = (h || '').toLowerCase().trim();
-      return keywords.some((kw) => lower.includes(kw));
-    });
+  const findColIndex = (keywords: string[], excludeKeywords: string[] = []): number => {
+    for (const kw of keywords) {
+      const exactIdx = headers.findIndex((h) => {
+        const lower = (h || '').toLowerCase().trim();
+        if (excludeKeywords.some((ex) => lower.includes(ex))) return false;
+        return lower === kw;
+      });
+      if (exactIdx !== -1) return exactIdx;
+    }
+    for (const kw of keywords) {
+      const incIdx = headers.findIndex((h) => {
+        const lower = (h || '').toLowerCase().trim();
+        if (excludeKeywords.some((ex) => lower.includes(ex))) return false;
+        return lower.includes(kw);
+      });
+      if (incIdx !== -1) return incIdx;
+    }
+    return -1;
   };
 
   const colNama = findColIndex(['nama lengkap', 'nama guru', 'nama ptk', 'nama pegawai', 'nama']);
@@ -1836,10 +1849,10 @@ export const parseGuruPTKFromRows = (rawRows: string[][]): { headers: string[]; 
   const colJk = findColIndex(['jenis kelamin', 'jk', 'l/p', 'gender', 'kelamin']);
   const colTempatLahir = findColIndex(['tempat lahir', 'tmp lahir', 'tempat']);
   const colTanggalLahir = findColIndex(['tanggal lahir', 'tgl lahir', 'tgl. lahir']);
-  const colJabatan = findColIndex(['jabatan', 'tugas pokok', 'tugas', 'jabatan fungsional']);
-  const colJenisPTK = findColIndex(['jenis ptk', 'jenis pegawai', 'kategori ptk', 'jenis tenaga']);
-  const colStatusKepegawaian = findColIndex(['status kepegawaian', 'status pegawai', 'status ptk', 'status']);
-  const colGolongan = findColIndex(['pangkat / golongan', 'pangkat/golongan', 'pangkat/gol', 'golongan', 'gol', 'pangkat', 'ruang']);
+  const colJabatan = findColIndex(['jabatan', 'jabatan fungsional', 'tugas pokok', 'tugas']);
+  const colJenisPTK = findColIndex(['jenis ptk', 'jenis pegawai', 'kategori ptk', 'jenis tenaga'], ['kelamin']);
+  const colStatusKepegawaian = findColIndex(['status kepegawaian', 'status pegawai', 'status ptk', 'status'], ['sertifikasi']);
+  const colGolongan = findColIndex(['pangkat / golongan', 'pangkat/golongan', 'pangkat/gol', 'pangkat & golongan', 'golongan', 'gol', 'pangkat', 'ruang']);
   const colMapel = findColIndex(['mata pelajaran', 'mapel utama', 'mapel', 'bidang studi', 'guru kelas']);
   const colTmtPengangkatan = findColIndex(['tmt pengangkatan', 'tmt cpns', 'tmt pns', 'tmt kerja', 'tmt']);
   const colStatusSertifikasi = findColIndex(['status sertifikasi', 'sertifikasi', 'sertifikat pendidik', 'tpg']);
@@ -1850,7 +1863,7 @@ export const parseGuruPTKFromRows = (rawRows: string[][]): { headers: string[]; 
 
   const ptkList: GuruPTK[] = [];
 
-  dataRows.forEach((row, idx) => {
+  dataRows.forEach((row) => {
     if (!row || row.length === 0 || row.every((c) => !c || String(c).trim() === '')) {
       return;
     }
@@ -1914,30 +1927,32 @@ export const parseGuruPTKFromRows = (rawRows: string[][]): { headers: string[]; 
     else if (lowerStatus.includes('gtt') || lowerStatus.includes('honorer')) statusKepNormalized = 'Guru Honorer / GTT';
     else if (lowerStatus.includes('ptt')) statusKepNormalized = 'PTT / Tenaga Honorer';
 
+    const cleanNipKey = rawNip.replace(/\D/g, '');
+    const formattedTmt = rawTmt ? (formatSheetDate(rawTmt) || rawTmt) : '2015-01-01';
+    const formattedTglLahir = rawTanggalLahir ? (formatSheetDate(rawTanggalLahir) || rawTanggalLahir) : '1985-01-01';
+
     const item: GuruPTK = {
-      id: `ptk-gdrive-${Date.now()}-${ptkList.length + 1}`,
+      id: cleanNipKey.length >= 8 ? `ptk-nip-${cleanNipKey}` : `ptk-sheet-${ptkList.length + 1}`,
       namaLengkap: rawNama || 'Pendidik / Tenaga Kependidikan',
       nip: rawNip || '-',
       nuptk: rawNuptk || '-',
       jenisKelamin: jkNormalized,
       tempatLahir: rawTempatLahir || 'Puriala',
-      tanggalLahir: formatSheetDate(rawTanggalLahir) || '1985-01-01',
+      tanggalLahir: formattedTglLahir,
       jabatan: rawJabatan || (rawNama.toLowerCase().includes('kepala sekolah') ? 'Kepala Sekolah' : 'Guru Mata Pelajaran'),
       jenisPTK: rawJenisPTK || (rawJabatan.toLowerCase().includes('tata usaha') || rawJabatan.toLowerCase().includes('administrasi') ? 'Tenaga Administrasi Sekolah' : 'Guru Mapel'),
       statusKepegawaian: statusKepNormalized,
       golongan: rawGolongan || '-',
       pangkatGolongan: rawGolongan || '-',
       mapelUtama: rawMapel || '-',
-      tmtPengangkatan: formatSheetDate(rawTmt) || '2015-01-01',
-      tmtKerja: formatSheetDate(rawTmt) || '2015-01-01',
+      tmtPengangkatan: formattedTmt,
+      tmtKerja: formattedTmt,
       statusSertifikasi: rawSertifikasi.toLowerCase().includes('sudah') || rawSertifikasi.toLowerCase().includes('ya') || rawSertifikasi.toLowerCase().includes('lulus') ? 'Sudah Sertifikasi' : 'Belum Sertifikasi',
       pendidikanTerakhir: rawPendidikan || 'S1 Pendidikan',
       jurusan: rawJurusan || 'Pendidikan',
       noHp: rawNoHp || '-',
       email: rawEmail || '',
-      berkasDigital: [
-        { id: `b1-${idx}`, namaFile: 'SK_Pangkat_Berkala.pdf', jenisBerkas: 'SK Kepegawaian', ukuran: '1.2 MB', tanggalUnggah: '2026-01-15' },
-      ],
+      berkasDigital: [],
     };
 
     ptkList.push(item);
@@ -2238,24 +2253,37 @@ export const writeGuruPTKToSheet = async (
     list,
     defaultHeaders,
     (item: GuruPTK, idx: number, headers: string[]) => {
-      const findIndex = (kws: string[]) =>
-        headers.findIndex((h) => kws.some((kw) => h.toLowerCase().includes(kw)));
+      const findIndex = (kws: string[], excludeKws: string[] = []): number => {
+        for (const kw of kws) {
+          const exactIdx = headers.findIndex((h) => {
+            const hl = (h || '').toLowerCase().trim();
+            if (excludeKws.some((ex) => hl.includes(ex))) return false;
+            return hl === kw;
+          });
+          if (exactIdx !== -1) return exactIdx;
+        }
+        for (const kw of kws) {
+          const incIdx = headers.findIndex((h) => {
+            const hl = (h || '').toLowerCase().trim();
+            if (excludeKws.some((ex) => hl.includes(ex))) return false;
+            return hl.includes(kw);
+          });
+          if (incIdx !== -1) return incIdx;
+        }
+        return -1;
+      };
 
-      const cNoExact = headers.findIndex((h) => {
-        const hl = h.toLowerCase().trim();
-        return hl === 'no' || hl === 'no.' || hl === 'nomor urut' || hl === 'no urut';
-      });
-      const cNo = cNoExact >= 0 ? cNoExact : findIndex(['nomor urut', 'no.']);
+      const cNo = findIndex(['no', 'no.', 'nomor urut', 'no urut']);
       const cNama = findIndex(['nama lengkap', 'nama guru', 'nama ptk', 'nama pegawai', 'nama']);
-      const cNip = findIndex(['nip', 'n.i.p', 'nip/karpeg']);
+      const cNip = findIndex(['nip', 'n.i.p', 'nip/karpeg', 'nomor induk pegawai']);
       const cNuptk = findIndex(['nuptk', 'n.u.p.t.k']);
       const cJk = findIndex(['jenis kelamin', 'jk', 'l/p', 'gender', 'kelamin']);
       const cTempat = findIndex(['tempat lahir', 'tmp lahir', 'tempat']);
       const cTanggal = findIndex(['tanggal lahir', 'tgl lahir', 'tgl. lahir']);
-      const cJabatan = findIndex(['jabatan', 'tugas pokok', 'tugas', 'jabatan fungsional']);
-      const cJenisPTK = findIndex(['jenis ptk', 'jenis pegawai', 'kategori ptk', 'jenis tenaga']);
-      const cStatus = findIndex(['status kepegawaian', 'status pegawai', 'status ptk', 'status']);
-      const cGolongan = findIndex(['pangkat / golongan', 'pangkat/golongan', 'pangkat/gol', 'golongan', 'gol', 'pangkat', 'ruang']);
+      const cJabatan = findIndex(['jabatan', 'jabatan fungsional', 'tugas pokok', 'tugas']);
+      const cJenisPTK = findIndex(['jenis ptk', 'jenis pegawai', 'kategori ptk', 'jenis tenaga'], ['kelamin']);
+      const cStatus = findIndex(['status kepegawaian', 'status pegawai', 'status ptk', 'status'], ['sertifikasi']);
+      const cGolongan = findIndex(['pangkat / golongan', 'pangkat/golongan', 'pangkat/gol', 'pangkat & golongan', 'golongan', 'gol', 'pangkat', 'ruang']);
       const cMapel = findIndex(['mata pelajaran', 'mapel utama', 'mapel', 'bidang studi', 'guru kelas']);
       const cTmt = findIndex(['tmt pengangkatan', 'tmt cpns', 'tmt pns', 'tmt kerja', 'tmt']);
       const cSertifikasi = findIndex(['status sertifikasi', 'sertifikasi', 'sertifikat pendidik', 'tpg']);
@@ -2265,15 +2293,40 @@ export const writeGuruPTKToSheet = async (
       const cEmail = findIndex(['email', 'e-mail', 'surat elektronik']);
 
       const rowValues = new Array(headers.length).fill('');
+      const isDefaultLayout =
+        headers.length === defaultHeaders.length &&
+        headers.every((h, i) => h.toLowerCase().trim() === defaultHeaders[i].toLowerCase().trim());
+
       const setVal = (index: number, fallbackIdx: number, val: any) => {
-        const target = index >= 0 ? index : (fallbackIdx < headers.length ? fallbackIdx : -1);
+        const target =
+          index >= 0
+            ? index
+            : isDefaultLayout && fallbackIdx < headers.length
+            ? fallbackIdx
+            : -1;
         if (target >= 0 && target < headers.length) {
           rowValues[target] = val !== undefined && val !== null ? val : '';
         }
       };
 
+      const fullName = [item.gelarDepan?.trim(), item.namaLengkap?.trim()]
+        .filter(Boolean)
+        .join(' ');
+      const finalName =
+        item.gelarBelakang && !fullName.toLowerCase().includes(item.gelarBelakang.toLowerCase())
+          ? `${fullName}, ${item.gelarBelakang.trim()}`
+          : fullName;
+
+      const golValue =
+        (item.golongan && item.golongan !== '-' ? item.golongan : '') ||
+        (item.pangkatGolongan && item.pangkatGolongan !== '-' ? item.pangkatGolongan : '') ||
+        item.golongan ||
+        item.pangkatGolongan ||
+        '-';
+      const tmtValue = item.tmtPengangkatan || item.tmtKerja || '-';
+
       setVal(cNo, 0, idx + 1);
-      setVal(cNama, 1, item.namaLengkap);
+      setVal(cNama, 1, finalName || item.namaLengkap);
       setVal(cNip, 2, item.nip || '-');
       setVal(cNuptk, 3, item.nuptk || '-');
       setVal(cJk, 4, item.jenisKelamin || 'Laki-laki');
@@ -2282,9 +2335,9 @@ export const writeGuruPTKToSheet = async (
       setVal(cJabatan, 7, item.jabatan || '-');
       setVal(cJenisPTK, 8, item.jenisPTK || '-');
       setVal(cStatus, 9, item.statusKepegawaian || 'PNS');
-      setVal(cGolongan, 10, item.golongan || item.pangkatGolongan || '-');
+      setVal(cGolongan, 10, golValue);
       setVal(cMapel, 11, item.mapelUtama || '-');
-      setVal(cTmt, 12, item.tmtPengangkatan || '-');
+      setVal(cTmt, 12, tmtValue);
       setVal(cSertifikasi, 13, item.statusSertifikasi || 'Belum Sertifikasi');
       setVal(cPendidikan, 14, item.pendidikanTerakhir || 'S1');
       setVal(cJurusan, 15, item.jurusan || '-');
