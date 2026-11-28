@@ -9,6 +9,24 @@ import { IdentitasSekolah, PembuatSuratRecord, TargetSubjekSurat } from '../type
 import { LOGO_KABUPATEN_KONAWE_BASE64, LOGO_TUT_WURI_BASE64 } from './skLogos';
 import { formatTanggalIndonesia, INDONESIAN_MONTHS } from './skTemplates';
 
+const INDONESIAN_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+export function formatHariTanggalIndonesia(dateStr: string): string {
+  if (!dateStr) return '';
+  const trimmed = dateStr.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return trimmed;
+  const year = parseInt(match[1], 10);
+  const monthIdx = parseInt(match[2], 10) - 1;
+  const day = parseInt(match[3], 10);
+  const dt = new Date(year, monthIdx, day);
+  if (Number.isNaN(dt.getTime())) return formatTanggalIndonesia(trimmed);
+  const dayName = INDONESIAN_DAYS[dt.getDay()] || '';
+  const monthName = INDONESIAN_MONTHS[monthIdx] || '';
+  if (!dayName || !monthName) return formatTanggalIndonesia(trimmed);
+  return `${dayName}, ${day} ${monthName} ${year}`;
+}
+
 export interface JenisSuratTemplateOption {
   id: string;
   nama: string;
@@ -760,7 +778,7 @@ export function renderIsiSuratHTML(surat: PembuatSuratRecord, sekolah: Identitas
           <tr>
             <td style="width: 28%; padding: 3px 0; vertical-align: top;">Hari / Tanggal</td>
             <td style="width: 3%; padding: 3px 0; vertical-align: top;">:</td>
-            <td style="width: 69%; padding: 3px 0; font-weight: bold;">${det.hariTanggalMenghadap || 'Menyesuaikan Jadwal Kerja'}</td>
+            <td style="width: 69%; padding: 3px 0; font-weight: bold;">${det.hariTanggalMenghadap ? formatHariTanggalIndonesia(det.hariTanggalMenghadap) : 'Menyesuaikan Jadwal Kerja'}</td>
           </tr>
           <tr>
             <td style="padding: 3px 0; vertical-align: top;">Waktu / Jam</td>

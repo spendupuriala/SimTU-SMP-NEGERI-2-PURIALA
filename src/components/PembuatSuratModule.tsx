@@ -48,6 +48,7 @@ import {
 } from '../types';
 import {
   findPTKMatch,
+  findPrincipalFromPTK,
   formatPTKFullName,
   getPTKPangkatGol,
   resolvePrincipalInfo,
@@ -65,6 +66,7 @@ import {
   downloadSuratAsWordDoc,
   downloadSuratAsHTML,
   printSuratDocument,
+  formatHariTanggalIndonesia,
 } from '../utils/suratTemplates';
 import html2pdf from 'html2pdf.js';
 import {
@@ -553,6 +555,19 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
   const [formGajiPokok, setFormGajiPokok] = useState<string>('3.500.000');
   const [formPenghasilanTotal, setFormPenghasilanTotal] = useState<string>('4.850.000');
 
+  // Fields for Surat Pemberitahuan Orang Tua Siswa terkait Pelanggaran Siswa
+  const [formBentukPelanggaran, setFormBentukPelanggaran] = useState<string>('');
+  const [formPoinPelanggaran, setFormPoinPelanggaran] = useState<string>('');
+  const [formHariTanggalMenghadap, setFormHariTanggalMenghadap] = useState<string>('');
+  const [formTanggalMenghadapDate, setFormTanggalMenghadapDate] = useState<string>('');
+  const [formWaktuMenghadap, setFormWaktuMenghadap] = useState<string>('08.30 WITA s.d. Selesai');
+  const [formTempatMenghadap, setFormTempatMenghadap] = useState<string>(
+    `Ruang Bimbingan Konseling (BK) / Ruang Kepala Sekolah ${identitasSekolah.namaSekolah || 'SMP Negeri 2 Puriala'}`
+  );
+  const [formMenghadapKepada, setFormMenghadapKepada] = useState<string>(
+    'Guru BK, Wali Kelas, dan Kepala Sekolah'
+  );
+
   // Fields for Surat Pemberitahuan Skorsing Siswa
   const [formAlasanSkorsing, setFormAlasanSkorsing] = useState<string>('');
   const [formLamaSkorsing, setFormLamaSkorsing] = useState<string>('');
@@ -617,7 +632,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     if (surat.penandatangan) {
       const matchedSigner =
         surat.penandatangan.tipe === 'kepala_sekolah'
-          ? principalInfo.ptk
+          ? findPrincipalFromPTK(guruPTKList)
           : findPTKMatch(guruPTKList, {
               nip: surat.penandatangan.nip,
               nama: surat.penandatangan.nama,
@@ -947,6 +962,18 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     setFormProgramStudi('');
     setFormGajiPokok('3.500.000');
     setFormPenghasilanTotal('4.850.000');
+
+    // Reset pelanggaran fields
+    const todayIso = new Date().toISOString().split('T')[0];
+    setFormBentukPelanggaran('');
+    setFormPoinPelanggaran('');
+    setFormTanggalMenghadapDate(todayIso);
+    setFormHariTanggalMenghadap(formatHariTanggalIndonesia(todayIso));
+    setFormWaktuMenghadap('08.30 WITA s.d. Selesai');
+    setFormTempatMenghadap(
+      `Ruang Bimbingan Konseling (BK) / Ruang Kepala Sekolah ${identitasSekolah.namaSekolah || 'SMP Negeri 2 Puriala'}`
+    );
+    setFormMenghadapKepada('Guru BK, Wali Kelas, dan Kepala Sekolah');
     
     // Reset skorsing fields
     setFormAlasanSkorsing('');
@@ -999,6 +1026,20 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     setFormProgramStudi(surat.detailSurat.programStudiKegiatan || '');
     setFormGajiPokok(surat.detailSurat.gajiPokok || '3.500.000');
     setFormPenghasilanTotal(surat.detailSurat.penghasilanTotal || '4.850.000');
+
+    // Load pelanggaran fields
+    setFormBentukPelanggaran(surat.detailSurat.bentukPelanggaran || '');
+    setFormPoinPelanggaran(surat.detailSurat.poinPelanggaran || '');
+    setFormHariTanggalMenghadap(surat.detailSurat.hariTanggalMenghadap || '');
+    setFormTanggalMenghadapDate('');
+    setFormWaktuMenghadap(surat.detailSurat.waktuMenghadap || '08.30 WITA s.d. Selesai');
+    setFormTempatMenghadap(
+      surat.detailSurat.tempatMenghadap ||
+        `Ruang Bimbingan Konseling (BK) / Ruang Kepala Sekolah ${identitasSekolah.namaSekolah || 'SMP Negeri 2 Puriala'}`
+    );
+    setFormMenghadapKepada(
+      surat.detailSurat.menghadapKepada || 'Guru BK, Wali Kelas, dan Kepala Sekolah'
+    );
     
     // Load skorsing fields
     setFormAlasanSkorsing(surat.detailSurat.alasanSkorsing || '');
@@ -1072,6 +1113,22 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
       setFormPerihal(tmpl.defaultPerihal);
       setFormKeperluan(tmpl.defaultKeperluan);
       setFormNoSurat(generateAutoNomorSurat(code, nextSequenceNum, formTanggalSurat));
+    }
+    if (jenisId === 'pemberitahuan_pelanggaran_siswa') {
+      if (!formHariTanggalMenghadap) {
+        const baseDate = formTanggalSurat || new Date().toISOString().split('T')[0];
+        setFormTanggalMenghadapDate(baseDate);
+        setFormHariTanggalMenghadap(formatHariTanggalIndonesia(baseDate));
+      }
+      if (!formWaktuMenghadap) setFormWaktuMenghadap('08.30 WITA s.d. Selesai');
+      if (!formTempatMenghadap) {
+        setFormTempatMenghadap(
+          `Ruang Bimbingan Konseling (BK) / Ruang Kepala Sekolah ${identitasSekolah.namaSekolah || 'SMP Negeri 2 Puriala'}`
+        );
+      }
+      if (!formMenghadapKepada) {
+        setFormMenghadapKepada('Guru BK, Wali Kelas, dan Kepala Sekolah');
+      }
     }
   };
 
@@ -1215,6 +1272,12 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
         programStudiKegiatan: formProgramStudi,
         gajiPokok: formGajiPokok,
         penghasilanTotal: formPenghasilanTotal,
+        bentukPelanggaran: formBentukPelanggaran,
+        poinPelanggaran: formPoinPelanggaran,
+        hariTanggalMenghadap: formHariTanggalMenghadap,
+        waktuMenghadap: formWaktuMenghadap,
+        tempatMenghadap: formTempatMenghadap,
+        menghadapKepada: formMenghadapKepada,
         alasanSkorsing: formAlasanSkorsing,
         lamaSkorsing: formLamaSkorsing,
         tglMulaiSkorsing: formTglMulaiSkorsing,
@@ -2336,6 +2399,116 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
                             className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                           />
                         </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {formJenisId === 'pemberitahuan_pelanggaran_siswa' && (
+                    <div className="p-4 bg-red-50/70 rounded-xl border border-red-200 space-y-4">
+                      <div className="text-xs font-bold text-red-900">
+                        Rincian Pelanggaran &amp; Jadwal Pemanggilan Orang Tua / Wali Siswa
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Bentuk Pelanggaran
+                          </label>
+                          <input
+                            type="text"
+                            value={formBentukPelanggaran}
+                            onChange={(e) => setFormBentukPelanggaran(e.target.value)}
+                            placeholder="Contoh: Sering terlambat / membolos / pelanggaran tata tertib"
+                            className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Akumulasi Poin Sanksi
+                          </label>
+                          <input
+                            type="text"
+                            value={formPoinPelanggaran}
+                            onChange={(e) => setFormPoinPelanggaran(e.target.value)}
+                            placeholder="Contoh: 50 Poin (Pembinaan Tahap II)"
+                            className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-white rounded-lg border border-red-200 space-y-2">
+                        <label className="block text-xs font-semibold text-red-900">
+                          Hari / Tanggal Menghadap * (Pilih Tanggal atau Edit Teks Langsung)
+                        </label>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
+                          <div>
+                            <input
+                              type="date"
+                              value={formTanggalMenghadapDate}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setFormTanggalMenghadapDate(val);
+                                if (val) {
+                                  setFormHariTanggalMenghadap(formatHariTanggalIndonesia(val));
+                                }
+                              }}
+                              title="Pilih tanggal dari kalender untuk otomatis mengisi Hari / Tanggal"
+                              className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <input
+                              type="text"
+                              value={formHariTanggalMenghadap}
+                              onChange={(e) => setFormHariTanggalMenghadap(e.target.value)}
+                              placeholder="Contoh: Senin, 30 November 2026"
+                              className="w-full px-3 py-1.5 bg-white border border-red-300 rounded-lg text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Gunakan pemilih tanggal di kiri atau ubah teks Hari/Tanggal secara langsung di kolom kanan.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Waktu / Jam
+                          </label>
+                          <input
+                            type="text"
+                            value={formWaktuMenghadap}
+                            onChange={(e) => setFormWaktuMenghadap(e.target.value)}
+                            placeholder="08.30 WITA s.d. Selesai"
+                            className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Menghadap Kepada
+                          </label>
+                          <input
+                            type="text"
+                            value={formMenghadapKepada}
+                            onChange={(e) => setFormMenghadapKepada(e.target.value)}
+                            placeholder="Guru BK, Wali Kelas, dan Kepala Sekolah"
+                            className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Tempat Menghadap
+                        </label>
+                        <input
+                          type="text"
+                          value={formTempatMenghadap}
+                          onChange={(e) => setFormTempatMenghadap(e.target.value)}
+                          placeholder="Ruang Bimbingan Konseling (BK) / Ruang Kepala Sekolah"
+                          className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
                       </div>
                     </div>
                   )}
