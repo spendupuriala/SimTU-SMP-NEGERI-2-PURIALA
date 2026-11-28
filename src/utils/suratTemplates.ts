@@ -1120,13 +1120,24 @@ export function renderSuratDocumentHTML(surat: PembuatSuratRecord, sekolah: Iden
   const ttd = renderTandaTanganHTML(surat, sekolah);
 
   const isSkorsing = surat.jenisSuratId === 'pemberitahuan_skorsing_siswa';
-  const pageMargin = isSkorsing ? '20mm' : '20mm 20mm 20mm 25mm';
-  const pageSize = isSkorsing ? '215mm 330mm' : 'A4 portrait';
-  const containerWidth = isSkorsing ? '215mm' : '210mm';
-  const containerMinHeight = isSkorsing ? '330mm' : '297mm';
+  const isPelanggaran = surat.jenisSuratId === 'pemberitahuan_pelanggaran_siswa';
+  const isF4 = isSkorsing || isPelanggaran;
+
+  const pageMargin = isSkorsing
+    ? '20mm'
+    : isPelanggaran
+      ? '12mm 18mm 12mm 22mm'
+      : '20mm 20mm 20mm 25mm';
+  const pageSize = isF4 ? '215mm 330mm' : 'A4 portrait';
+  const containerWidth = isF4 ? '215mm' : '210mm';
+  const containerMinHeight = isSkorsing ? '330mm' : isPelanggaran ? '328mm' : '297mm';
   const fontSize = isSkorsing ? '11pt' : '12pt';
-  const lineHeight = isSkorsing ? '1.25' : '1.4';
-  const containerPadding = isSkorsing ? '2cm' : '2.5cm 2cm 2cm 2.5cm';
+  const lineHeight = isSkorsing ? '1.25' : isPelanggaran ? '1.38' : '1.4';
+  const containerPadding = isSkorsing
+    ? '2cm'
+    : isPelanggaran
+      ? '12mm 18mm 12mm 22mm'
+      : '2.5cm 2cm 2cm 2.5cm';
 
   return `
 <!DOCTYPE html>
@@ -1161,8 +1172,20 @@ export function renderSuratDocumentHTML(surat: PembuatSuratRecord, sekolah: Iden
       overflow: visible;
       word-wrap: break-word;
       overflow-wrap: break-word;
-      ${isSkorsing ? 'page-break-inside: avoid !important; break-inside: avoid !important;' : ''}
+      ${isF4 ? 'page-break-inside: avoid !important; break-inside: avoid !important; page-break-after: avoid !important; break-after: avoid !important;' : ''}
     }
+    ${isPelanggaran ? `
+    .page-container.pelanggaran-f4 p {
+      margin-top: 8px !important;
+      margin-bottom: 8px !important;
+      line-height: 1.38 !important;
+    }
+    .page-container.pelanggaran-f4 > div:last-child {
+      margin-top: 18px !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+    }
+    ` : ''}
     .kop-surat, .isi-surat, .ttd-area, p, table, td, div {
       overflow: visible;
       word-wrap: break-word;
@@ -1177,10 +1200,13 @@ export function renderSuratDocumentHTML(surat: PembuatSuratRecord, sekolah: Iden
       .page-container {
         width: 100%;
         max-width: none;
+        min-height: 0 !important;
+        height: auto !important;
         padding: 0; /* Reset padding to let @page margin option handle the physical layout correctly */
         margin: 0;
         box-shadow: none;
         overflow: visible;
+        ${isF4 ? 'page-break-inside: avoid !important; break-inside: avoid !important; page-break-after: avoid !important; break-after: avoid !important;' : ''}
       }
       .no-print {
         display: none !important;
@@ -1189,7 +1215,7 @@ export function renderSuratDocumentHTML(surat: PembuatSuratRecord, sekolah: Iden
   </style>
 </head>
 <body>
-  <div class="page-container">
+  <div class="page-container${isPelanggaran ? ' pelanggaran-f4' : ''}">
     ${kop}
     ${isi}
     ${ttd}
@@ -1203,7 +1229,11 @@ export function renderSuratDocumentHTML(surat: PembuatSuratRecord, sekolah: Iden
  * Download as MS Word .doc compatible file
  */
 export function downloadSuratAsWordDoc(surat: PembuatSuratRecord, sekolah: IdentitasSekolah): void {
-  const fullHtml = renderSuratDocumentHTML(surat, sekolah);
+  const isF4 =
+    surat.jenisSuratId === 'pemberitahuan_skorsing_siswa' ||
+    surat.jenisSuratId === 'pemberitahuan_pelanggaran_siswa';
+  const isPelanggaran = surat.jenisSuratId === 'pemberitahuan_pelanggaran_siswa';
+
   const wordHeader = `
     <html xmlns:o='urn:schemas-microsoft-com:office:office' 
           xmlns:w='urn:schemas-microsoft-com:office:word' 
@@ -1222,14 +1252,15 @@ export function downloadSuratAsWordDoc(surat: PembuatSuratRecord, sekolah: Ident
       <![endif]-->
       <style>
         @page Section1 {
-          size: 595.3pt 841.9pt; /* A4 */
-          margin: 42.5pt 56.7pt 42.5pt 56.7pt;
+          size: ${isF4 ? '609.5pt 935.4pt; /* F4 */' : '595.3pt 841.9pt; /* A4 */'}
+          margin: ${isF4 ? '34pt 51pt 34pt 62.4pt;' : '42.5pt 56.7pt 42.5pt 56.7pt;'}
           mso-header-margin: 35.4pt;
           mso-footer-margin: 35.4pt;
           mso-paper-source: 0;
         }
         div.Section1 { page: Section1; }
         body { font-family: 'Times New Roman', serif; font-size: 12pt; }
+        ${isPelanggaran ? 'div.Section1 p { margin-top: 6pt !important; margin-bottom: 6pt !important; line-height: 1.35 !important; }' : ''}
       </style>
     </head>
     <body>

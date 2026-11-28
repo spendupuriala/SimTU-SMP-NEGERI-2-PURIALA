@@ -1327,7 +1327,7 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
     // Auto-sync to Google Drive
     await handleSyncToGoogleDrive(record);
     
-    printSuratDocument(record, identitasSekolah);
+    printSuratDocument(record, syncedIdentitas);
     showToast('Surat resmi berhasil diterbitkan & siap dicetak (PDF).');
   };
 
@@ -1354,7 +1354,10 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
 
     try {
       setIsUploadingToDrive(true);
-      const htmlContent = renderSuratDocumentHTML(surat, identitasSekolah);
+      const htmlContent = renderSuratDocumentHTML(surat, syncedIdentitas);
+      const isF4Doc =
+        surat.jenisSuratId === 'pemberitahuan_pelanggaran_siswa' ||
+        surat.jenisSuratId === 'pemberitahuan_skorsing_siswa';
       const cleanName = (surat.subjekData.nama || 'Subjek')
         .replace(/[^a-zA-Z0-9\s]/g, '')
         .trim()
@@ -1366,13 +1369,26 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
       const fileName = `${cleanJenis}_${cleanName}_SMPN2_PURIALA.pdf`;
 
       // Convert HTML to PDF blob
-      const opt = {
-        margin: [20, 25, 20, 20] as [number, number, number, number], // top, left, bottom, right in mm (Atas: 20mm, Kiri: 25mm, Bawah: 20mm, Kanan: 20mm)
-        filename: fileName,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-        jsPDF: { unit: 'mm', format: 'a4' as const, orientation: 'portrait' as const }
-      };
+      const opt = isF4Doc
+        ? {
+            margin: [0, 0, 0, 0] as [number, number, number, number],
+            filename: fileName,
+            image: { type: 'jpeg' as const, quality: 0.98 },
+            html2canvas: { scale: 2, useCORS: true, letterRendering: true },
+            pagebreak: { mode: ['avoid-all', 'css', 'legacy'] as const },
+            jsPDF: {
+              unit: 'mm' as const,
+              format: [215, 330] as [number, number],
+              orientation: 'portrait' as const,
+            },
+          }
+        : {
+            margin: [20, 25, 20, 20] as [number, number, number, number], // top, left, bottom, right in mm (Atas: 20mm, Kiri: 25mm, Bawah: 20mm, Kanan: 20mm)
+            filename: fileName,
+            image: { type: 'jpeg' as const, quality: 0.98 },
+            html2canvas: { scale: 2, useCORS: true, letterRendering: true },
+            jsPDF: { unit: 'mm' as const, format: 'a4' as const, orientation: 'portrait' as const },
+          };
       const pdfBlob = await html2pdf().set(opt).from(htmlContent).outputPdf('blob');
 
       const uploaded = await uploadDocumentAsPdfToDrive(googleToken, pdfBlob, fileName);
@@ -3013,7 +3029,11 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
                 <FileText className="w-5 h-5 text-blue-400" />
                 <div>
                   <h3 className="font-bold text-sm text-slate-100">
-                    Pratinjau Dokumen Naskah Dinas A4
+                    Pratinjau Dokumen Naskah Dinas{' '}
+                    {selectedSuratForPreview.jenisSuratId === 'pemberitahuan_pelanggaran_siswa' ||
+                    selectedSuratForPreview.jenisSuratId === 'pemberitahuan_skorsing_siswa'
+                      ? 'F4 (1 Halaman)'
+                      : 'A4'}
                   </h3>
                   <p className="text-[11px] text-slate-400">
                     {selectedSuratForPreview.noSurat} • {selectedSuratForPreview.subjekData.nama}
@@ -3069,9 +3089,16 @@ export const PembuatSuratModule: React.FC<PembuatSuratModuleProps> = ({
               </div>
             </div>
 
-            {/* A4 Sheet Container */}
+            {/* Paper Sheet Container (A4 / F4) */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-slate-800 flex justify-center">
-              <div className="bg-white text-black p-8 sm:p-12 shadow-2xl rounded max-w-2xl w-full min-h-[297mm] font-serif border border-slate-300 scale-95 origin-top">
+              <div
+                className={`bg-white text-black shadow-2xl rounded w-full font-serif border border-slate-300 scale-95 origin-top ${
+                  selectedSuratForPreview.jenisSuratId === 'pemberitahuan_pelanggaran_siswa' ||
+                  selectedSuratForPreview.jenisSuratId === 'pemberitahuan_skorsing_siswa'
+                    ? 'max-w-[215mm] min-h-[330mm] px-10 py-7'
+                    : 'max-w-2xl min-h-[297mm] p-8 sm:p-12'
+                }`}
+              >
                 <div
                   dangerouslySetInnerHTML={{
                     __html: renderSuratDocumentHTML(resolveSuratWithLivePTK(selectedSuratForPreview), syncedIdentitas)
