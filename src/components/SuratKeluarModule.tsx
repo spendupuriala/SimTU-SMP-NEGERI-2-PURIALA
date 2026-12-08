@@ -568,15 +568,28 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
       s.noAgenda.toLowerCase().includes(searchTerm.toLowerCase());
     const matchKlasifikasi = klasifikasiFilter === 'Semua' || s.kodeKlasifikasi === klasifikasiFilter;
     const matchStatus = statusFilter === 'Semua' || s.statusVerifikasi === statusFilter;
+    const isSuratTugas = s.sumberModul === 'surat-tugas' || s.id.startsWith('SK-ST-');
+    const isPembuatSurat = s.sumberModul === 'pembuat-surat' || s.id.startsWith('SK-PS-');
+    const isSKKBM = s.sumberModul === 'sk-kbm' || s.id.startsWith('SK-KBM-');
+    const isSKTugas = s.sumberModul === 'sk-tugas' || s.id.startsWith('SK-TT-');
+    const isSKPanitiaASTS =
+      s.sumberModul === 'sk-panitia-asts' ||
+      s.id.startsWith('sk-panitia-asts') ||
+      Boolean(s.noAgenda && s.noAgenda.includes('SK-ASTS'));
+
     const matchSumber =
       sumberFilter === 'Semua' ||
-      (sumberFilter === 'surat-tugas' && (s.sumberModul === 'surat-tugas' || s.id.startsWith('SK-ST-'))) ||
-      (sumberFilter === 'pembuat-surat' && (s.sumberModul === 'pembuat-surat' || s.id.startsWith('SK-PS-'))) ||
+      (sumberFilter === 'surat-tugas' && isSuratTugas) ||
+      (sumberFilter === 'pembuat-surat' && isPembuatSurat) ||
+      (sumberFilter === 'sk-kbm' && isSKKBM) ||
+      (sumberFilter === 'sk-tugas' && isSKTugas) ||
+      (sumberFilter === 'sk-panitia-asts' && isSKPanitiaASTS) ||
       (sumberFilter === 'manual' &&
-        s.sumberModul !== 'surat-tugas' &&
-        s.sumberModul !== 'pembuat-surat' &&
-        !s.id.startsWith('SK-ST-') &&
-        !s.id.startsWith('SK-PS-'));
+        !isSuratTugas &&
+        !isPembuatSurat &&
+        !isSKKBM &&
+        !isSKTugas &&
+        !isSKPanitiaASTS);
     return matchSearch && matchKlasifikasi && matchStatus && matchSumber;
   });
 
@@ -913,7 +926,10 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
           >
             <option value="Semua">Semua Asal Modul</option>
             <option value="manual">Buku Agenda Manual</option>
-            <option value="surat-tugas">Surat Tugas Dinas (SPT)</option>
+            <option value="sk-kbm">SK KBM &amp; Beban Ajar</option>
+            <option value="sk-tugas">SK Tugas Tertentu</option>
+            <option value="sk-panitia-asts">SK Panitia ASTS/UTS</option>
+            <option value="surat-tugas">Surat Tugas Dinas (SPT/SPPD)</option>
             <option value="pembuat-surat">Pembuat Surat (Keterangan/Mutasi/dst)</option>
           </select>
         </div>
@@ -1002,6 +1018,23 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                           {(item.sumberModul === 'pembuat-surat' || item.id.startsWith('SK-PS-')) && (
                             <span className="text-[9px] bg-teal-50 text-teal-700 border border-teal-200 px-1.5 py-0.2 rounded font-bold">
                               Pembuat Surat
+                            </span>
+                          )}
+                          {(item.sumberModul === 'sk-kbm' || item.id.startsWith('SK-KBM-')) && (
+                            <span className="text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-bold">
+                              SK KBM
+                            </span>
+                          )}
+                          {(item.sumberModul === 'sk-tugas' || item.id.startsWith('SK-TT-')) && (
+                            <span className="text-[9px] bg-orange-50 text-orange-800 border border-orange-200 px-1.5 py-0.2 rounded font-bold">
+                              SK Tugas
+                            </span>
+                          )}
+                          {(item.sumberModul === 'sk-panitia-asts' ||
+                            item.id.startsWith('sk-panitia-asts') ||
+                            (item.noAgenda && item.noAgenda.includes('SK-ASTS'))) && (
+                            <span className="text-[9px] bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.2 rounded font-bold">
+                              SK Panitia ASTS
                             </span>
                           )}
                         </div>

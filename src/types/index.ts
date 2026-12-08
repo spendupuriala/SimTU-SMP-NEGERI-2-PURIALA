@@ -43,7 +43,7 @@ export interface SuratKeluar {
   statusVerifikasi: 'Draf' | 'Disetujui Kepala Sekolah' | 'Sudah Dikirim' | 'Arsip';
   statusDrive: 'Tersimpan' | 'Menunggu Sync' | 'Lokal Saja';
   lampiranNama?: string;
-  sumberModul?: 'surat-keluar' | 'surat-tugas' | 'pembuat-surat';
+  sumberModul?: 'surat-keluar' | 'surat-tugas' | 'pembuat-surat' | 'sk-kbm' | 'sk-tugas' | 'sk-panitia-asts';
   referensiId?: string;
 }
 

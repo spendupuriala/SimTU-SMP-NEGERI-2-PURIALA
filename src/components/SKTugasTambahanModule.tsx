@@ -171,32 +171,57 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
     return highest > 0 ? highest + 1 : (skList.length + 1);
   };
 
-  // Document metadata header
-  const [skHeader, setSkHeader] = useState<SKTugasTertentuHeader>({
-    noSK: '400.3.12.2/054/SMP-02/PRL/VII/2026',
-    tahunAjaran: '2026/2027',
-    semester: 'Ganjil',
-    tentang: 'PEMBAGIAN TUGAS TERTENTU / TUGAS TAMBAHAN BAGI GURU DAN TENAGA KEPENDIDIKAN DALAM PROSES BELAJAR MENGAJAR DAN OPERASIONAL SEKOLAH SEMESTER 1 (GANJIL) T.P 2026/2027',
-    tanggalSK: '2026-07-13',
-    tempatPenetapan: 'Unggulino',
-    menimbang: DEFAULT_MENIMBANG_SK_TUGAS_TERTENTU('2026/2027', 'Ganjil'),
-    mengingat: DEFAULT_MENGINGAT_SK,
-    memperhatikan: DEFAULT_MEMPERHATIKAN_SK_LIST('2026/2027', '2026-07-13'),
-    templateNama: 'SK Tugas Tertentu T.P 2026-2027',
+  // Document metadata header (inisialisasi dari record yang sudah tersimpan jika ada)
+  const [skHeader, setSkHeader] = useState<SKTugasTertentuHeader>(() => {
+    const matching = skList.find((item) => item.tahunAjaran === selectedTahun) || skList[0];
+    return {
+      noSK: matching?.noSK || '400.3.12.2/054/SMP-02/PRL/VII/2026',
+      tahunAjaran: matching?.tahunAjaran || '2026/2027',
+      semester: matching?.semester || 'Ganjil',
+      tentang:
+        matching?.tentang ||
+        'PEMBAGIAN TUGAS TERTENTU / TUGAS TAMBAHAN BAGI GURU DAN TENAGA KEPENDIDIKAN DALAM PROSES BELAJAR MENGAJAR DAN OPERASIONAL SEKOLAH SEMESTER 1 (GANJIL) T.P 2026/2027',
+      tanggalSK: matching?.tanggalSK || '2026-07-13',
+      tempatPenetapan: matching?.tempatPenetapan || 'Unggulino',
+      menimbang: matching?.menimbang?.length
+        ? matching.menimbang
+        : DEFAULT_MENIMBANG_SK_TUGAS_TERTENTU('2026/2027', 'Ganjil'),
+      mengingat: matching?.mengingat?.length ? matching.mengingat : DEFAULT_MENGINGAT_SK,
+      memperhatikan: matching?.memperhatikan?.length
+        ? matching.memperhatikan
+        : DEFAULT_MEMPERHATIKAN_SK_LIST('2026/2027', matching?.tanggalSK || '2026-07-13'),
+      templateNama: matching?.templateNama || 'SK Tugas Tertentu T.P 2026-2027',
+    };
   });
 
-  // Reactive effect to keep default letter number sequence up to date
+  // Sync skHeader with existing items for selectedTahun, or auto-generate only when no items exist yet
   useEffect(() => {
+    const yearItems = skList.filter((item) => item.tahunAjaran === selectedTahun);
+    const active = yearItems.length > 0 ? yearItems : skList;
+    if (active.length > 0 && active[0].noSK) {
+      const rep = active[0];
+      setSkHeader((prev) => ({
+        ...prev,
+        noSK: rep.noSK,
+        tanggalSK: rep.tanggalSK || prev.tanggalSK,
+        tentang: rep.tentang || prev.tentang,
+        tahunAjaran: rep.tahunAjaran || prev.tahunAjaran,
+        semester: rep.semester || prev.semester,
+        tempatPenetapan: rep.tempatPenetapan || prev.tempatPenetapan,
+      }));
+      return;
+    }
+
     const nextUrut = getNextNomorUrut();
     const curMonthRoman = getRomanMonth(new Date().getMonth());
     const curYear = new Date().getFullYear();
     const dynamicNoSK = `400.3.12.2/${String(nextUrut).padStart(3, '0')}/SMP-02/PRL/${curMonthRoman}/${curYear}`;
-    
-    setSkHeader(prev => ({
+
+    setSkHeader((prev) => ({
       ...prev,
-      noSK: dynamicNoSK
+      noSK: dynamicNoSK,
     }));
-  }, [skList, suratKeluarList, suratTugasList, pembuatSuratList, skKBMList]);
+  }, [selectedTahun, skList]);
 
   // Modals
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -393,19 +418,30 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
       skList,
       selectedTahun,
       selectedSemester
-    );
+    ).map((item) => ({
+      ...item,
+      noSK: skHeader.noSK || item.noSK,
+      tanggalSK: skHeader.tanggalSK || item.tanggalSK,
+      tempatPenetapan: skHeader.tempatPenetapan || item.tempatPenetapan,
+      tentang: skHeader.tentang || item.tentang,
+    }));
 
-    syncedList.forEach((item) => {
-      const existing = skList.find((s) => s.id === item.id);
-      if (existing) {
-        onUpdate(item);
-      } else {
-        onAdd(item);
-      }
-    });
+    if (onReorder) {
+      const otherYearItems = skList.filter((s) => s.tahunAjaran !== selectedTahun);
+      onReorder([...syncedList, ...otherYearItems]);
+    } else {
+      syncedList.forEach((item) => {
+        const existing = skList.find((s) => s.id === item.id);
+        if (existing) {
+          onUpdate(item);
+        } else {
+          onAdd(item);
+        }
+      });
+    }
 
     showToast(
-      `Berhasil menambahkan & menyinkronkan ${syncedList.length} tugas fungsional & struktural dari Data Guru dan PTK! Diurutkan mulai dari Kepala Sekolah.`,
+      `Berhasil menyinkronkan ${syncedList.length} tugas fungsional & nomor SK (${skHeader.noSK}) terdaftar otomatis di Menu Surat Keluar!`,
       'success'
     );
   };
@@ -507,7 +543,29 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
       const fileName = `SK Tugas Tertentu T.P ${skHeader.tahunAjaran.replace('/', '-')}.html`;
 
       const result = await uploadSKTugasTertentuToDrive(googleToken, blob, fileName, 'text/html');
-      showToast(`Berhasil tersimpan ke Google Drive folder TATA USAHA/SK (${result.name})`, 'success');
+      const updatedItems = skList.map((item) =>
+        activeYearItems.length === 0 || item.tahunAjaran === selectedTahun
+          ? {
+              ...item,
+              noSK: skHeader.noSK || item.noSK,
+              tanggalSK: skHeader.tanggalSK || item.tanggalSK,
+              statusDrive: 'Tersimpan' as const,
+              driveFileId: result.id,
+              driveWebViewLink: result.webViewLink,
+            }
+          : item
+      );
+      if (onReorder) {
+        onReorder(updatedItems);
+      } else if (displayItems[0]) {
+        onUpdate({
+          ...displayItems[0],
+          statusDrive: 'Tersimpan',
+          driveFileId: result.id,
+          driveWebViewLink: result.webViewLink,
+        });
+      }
+      showToast(`Berhasil tersimpan ke Google Drive folder TATA USAHA/SK (${result.name}) & terdaftar di Menu Surat Keluar`, 'success');
       loadDriveTemplates();
     } catch (e: any) {
       showToast(`Gagal menyimpan ke Google Drive: ${e?.message || 'Periksa koneksi Anda'}`, 'error');
@@ -1327,7 +1385,31 @@ export const SKTugasTambahanModule: React.FC<SKTugasTambahanModuleProps> = ({
 
               <div className="flex justify-end gap-2 pt-4 border-t border-slate-100">
                 <button
-                  onClick={() => setIsEditHeaderModalOpen(false)}
+                  onClick={() => {
+                    const updatedList = skList.map((item) =>
+                      activeYearItems.length === 0 || item.tahunAjaran === selectedTahun
+                        ? {
+                            ...item,
+                            noSK: skHeader.noSK || item.noSK,
+                            tanggalSK: skHeader.tanggalSK || item.tanggalSK,
+                            tentang: skHeader.tentang || item.tentang,
+                            tahunAjaran: skHeader.tahunAjaran || item.tahunAjaran,
+                            semester: skHeader.semester || item.semester,
+                            tempatPenetapan: skHeader.tempatPenetapan || item.tempatPenetapan,
+                          }
+                        : item
+                    );
+                    if (onReorder) {
+                      onReorder(updatedList);
+                    } else {
+                      updatedList.forEach((item) => onUpdate(item));
+                    }
+                    setIsEditHeaderModalOpen(false);
+                    showToast(
+                      `Parameter SK (${skHeader.noSK}) diterapkan dan otomatis diperbarui di Menu Surat Keluar!`,
+                      'success'
+                    );
+                  }}
                   className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold shadow-md transition"
                 >
                   Selesai &amp; Terapkan

@@ -42,6 +42,9 @@ import { DEFAULT_KODE_KLASIFIKASI, fetchKodeKlasifikasiFromSheet } from './servi
 import {
   upsertSuratTugasInSuratKeluar,
   upsertPembuatSuratInSuratKeluar,
+  upsertSKKBMInSuratKeluar,
+  syncSKTugasTambahanInSuratKeluar,
+  upsertSKPanitiaASTSInSuratKeluar,
   removeModuleFromSuratKeluar,
   syncAllModulesToSuratKeluar,
 } from './utils/syncPersuratan';
@@ -290,7 +293,10 @@ export default function App() {
               updatedData.suratKeluar || [],
               updatedData.suratTugas || [],
               updatedData.pembuatSurat || [],
-              updatedData.identitasSekolah
+              updatedData.identitasSekolah,
+              updatedData.skKBM || [],
+              updatedData.skTugasTambahan || [],
+              updatedData.skPanitiaASTS || []
             );
             saveStoredData(updatedData);
             latestDataRef.current = updatedData;
@@ -371,15 +377,24 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [data, googleToken, isDriveDataLoaded]);
 
-  // Initial Sync: Pastikan Surat Tugas dan Pembuat Surat tersinkronisasi ke Buku Agenda Surat Keluar saat aplikasi dimuat
+  // Initial Sync: Pastikan seluruh 5 modul (SK KBM, SK Tugas, SK Panitia ASTS, Surat Tugas, Pembuat Surat) tersinkronisasi ke Menu Surat Keluar saat aplikasi dimuat
   useEffect(() => {
     setData((prev) => {
-      if ((prev.suratTugas && prev.suratTugas.length > 0) || (prev.pembuatSurat && prev.pembuatSurat.length > 0)) {
+      if (
+        (prev.suratTugas && prev.suratTugas.length > 0) ||
+        (prev.pembuatSurat && prev.pembuatSurat.length > 0) ||
+        (prev.skKBM && prev.skKBM.length > 0) ||
+        (prev.skTugasTambahan && prev.skTugasTambahan.length > 0) ||
+        (prev.skPanitiaASTS && prev.skPanitiaASTS.length > 0)
+      ) {
         const syncedSuratKeluar = syncAllModulesToSuratKeluar(
           prev.suratKeluar || [],
           prev.suratTugas || [],
           prev.pembuatSurat || [],
-          prev.identitasSekolah
+          prev.identitasSekolah,
+          prev.skKBM || [],
+          prev.skTugasTambahan || [],
+          prev.skPanitiaASTS || []
         );
 
         if (JSON.stringify(syncedSuratKeluar) !== JSON.stringify(prev.suratKeluar || [])) {
@@ -449,7 +464,10 @@ export default function App() {
               updatedData.suratKeluar || [],
               updatedData.suratTugas || [],
               updatedData.pembuatSurat || [],
-              updatedData.identitasSekolah
+              updatedData.identitasSekolah,
+              updatedData.skKBM || [],
+              updatedData.skTugasTambahan || [],
+              updatedData.skPanitiaASTS || []
             );
             saveStoredData(updatedData);
             syncedSnapshot = updatedData;
@@ -653,7 +671,15 @@ export default function App() {
         }
         return {
           ...prev,
-          suratKeluar: updatedList,
+          suratKeluar: syncAllModulesToSuratKeluar(
+            updatedList,
+            prev.suratTugas || [],
+            prev.pembuatSurat || [],
+            prev.identitasSekolah,
+            prev.skKBM || [],
+            prev.skTugasTambahan || [],
+            prev.skPanitiaASTS || []
+          ),
         };
       },
       'Surat Keluar',
@@ -683,16 +709,20 @@ export default function App() {
     );
   };
 
-  // SK KBM CRUD
+  // SK KBM CRUD (Otomatis terdaftar di Menu Surat Keluar)
   const handleAddSKKBM = (sk: SKKBM) => {
     updateData(
       (prev) => ({
         ...prev,
         skKBM: [sk, ...prev.skKBM],
+        suratKeluar: upsertSKKBMInSuratKeluar(prev.suratKeluar || [], sk, prev.identitasSekolah),
       }),
       'SK KBM & Beban Jam',
       'CREATE'
     );
+    if (sk.noSK) {
+      showToast(`SK KBM "${sk.noSK}" otomatis terdaftar di Menu Surat Keluar`, 'success');
+    }
   };
 
   const handleUpdateSKKBM = (sk: SKKBM) => {
@@ -700,6 +730,7 @@ export default function App() {
       (prev) => ({
         ...prev,
         skKBM: prev.skKBM.map((item) => (item.id === sk.id ? sk : item)),
+        suratKeluar: upsertSKKBMInSuratKeluar(prev.suratKeluar || [], sk, prev.identitasSekolah),
       }),
       'SK KBM & Beban Jam',
       'UPDATE'
@@ -711,19 +742,24 @@ export default function App() {
       (prev) => ({
         ...prev,
         skKBM: prev.skKBM.filter((item) => item.id !== id),
+        suratKeluar: removeModuleFromSuratKeluar(prev.suratKeluar || [], id),
       }),
       'SK KBM & Beban Jam',
       'UPDATE'
     );
   };
 
-  // SK Tugas Tambahan CRUD
+  // SK Tugas Tambahan CRUD (Otomatis terdaftar di Menu Surat Keluar)
   const handleAddSKTT = (sk: SKTugasTambahan) => {
     updateData(
-      (prev) => ({
-        ...prev,
-        skTugasTambahan: [sk, ...prev.skTugasTambahan],
-      }),
+      (prev) => {
+        const nextList = [sk, ...prev.skTugasTambahan];
+        return {
+          ...prev,
+          skTugasTambahan: nextList,
+          suratKeluar: syncSKTugasTambahanInSuratKeluar(prev.suratKeluar || [], nextList, prev.identitasSekolah),
+        };
+      },
       'SK Tugas Tambahan',
       'CREATE'
     );
@@ -731,10 +767,14 @@ export default function App() {
 
   const handleUpdateSKTT = (sk: SKTugasTambahan) => {
     updateData(
-      (prev) => ({
-        ...prev,
-        skTugasTambahan: prev.skTugasTambahan.map((item) => (item.id === sk.id ? sk : item)),
-      }),
+      (prev) => {
+        const nextList = prev.skTugasTambahan.map((item) => (item.id === sk.id ? sk : item));
+        return {
+          ...prev,
+          skTugasTambahan: nextList,
+          suratKeluar: syncSKTugasTambahanInSuratKeluar(prev.suratKeluar || [], nextList, prev.identitasSekolah),
+        };
+      },
       'SK Tugas Tambahan',
       'UPDATE'
     );
@@ -742,23 +782,32 @@ export default function App() {
 
   const handleDeleteSKTT = (id: string) => {
     updateData(
-      (prev) => ({
-        ...prev,
-        skTugasTambahan: prev.skTugasTambahan.filter((item) => item.id !== id),
-      }),
+      (prev) => {
+        const nextList = prev.skTugasTambahan.filter((item) => item.id !== id);
+        return {
+          ...prev,
+          skTugasTambahan: nextList,
+          suratKeluar: syncSKTugasTambahanInSuratKeluar(prev.suratKeluar || [], nextList, prev.identitasSekolah),
+        };
+      },
       'SK Tugas Tambahan',
       'UPDATE'
     );
   };
 
   const handleReorderSKTT = (newList: SKTugasTambahan[]) => {
-    updateData((prev) => ({
-      ...prev,
-      skTugasTambahan: newList,
-    }));
+    updateData(
+      (prev) => ({
+        ...prev,
+        skTugasTambahan: newList,
+        suratKeluar: syncSKTugasTambahanInSuratKeluar(prev.suratKeluar || [], newList, prev.identitasSekolah),
+      }),
+      'SK Tugas Tambahan',
+      'UPDATE'
+    );
   };
 
-  // SK Panitia ASTS Handler
+  // SK Panitia ASTS Handler (Otomatis terdaftar di Menu Surat Keluar)
   const handleSaveSKPanitiaASTS = (sk: SKPanitiaASTS) => {
     updateData(
       (prev) => {
@@ -768,6 +817,7 @@ export default function App() {
         return {
           ...prev,
           skPanitiaASTS: updatedList,
+          suratKeluar: upsertSKPanitiaASTSInSuratKeluar(prev.suratKeluar || [], sk, prev.identitasSekolah),
         };
       },
       'SK Panitia ASTS / UTS',
@@ -1413,7 +1463,10 @@ export default function App() {
                       prev.suratKeluar || [],
                       newList,
                       prev.pembuatSurat || [],
-                      prev.identitasSekolah
+                      prev.identitasSekolah,
+                      prev.skKBM || [],
+                      prev.skTugasTambahan || [],
+                      prev.skPanitiaASTS || []
                     );
                     return {
                       ...prev,
@@ -1450,7 +1503,10 @@ export default function App() {
                       prev.suratKeluar || [],
                       prev.suratTugas || [],
                       newList,
-                      prev.identitasSekolah
+                      prev.identitasSekolah,
+                      prev.skKBM || [],
+                      prev.skTugasTambahan || [],
+                      prev.skPanitiaASTS || []
                     );
                     return {
                       ...prev,

@@ -35,6 +35,9 @@ import {
   hasUnsyncedLocalPTKEdits,
   markPTKSyncedToSheet,
 } from '../utils/ptkHelpers';
+import { syncAllModulesToSuratKeluar } from '../utils/syncPersuratan';
+
+export { syncAllModulesToSuratKeluar };
 
 const DRIVE_API_URL = 'https://www.googleapis.com/drive/v3';
 
@@ -74,68 +77,6 @@ export const isMockAlumni = (a: any): boolean => {
   if (/^alm-00[1-8]$/.test(a.id)) return true;
   if (a.nomorSeriIjazah === 'DN-24/DIKBUD/2025/08901' || a.noSeriIjazah === 'DN-24/DIKBUD/2025/08901') return true;
   return false;
-};
-
-export const syncAllModulesToSuratKeluar = (
-  currentSuratKeluar: SuratKeluar[],
-  suratTugasList: SuratTugasDinas[],
-  pembuatSuratList: PembuatSuratRecord[],
-  identitasSekolah?: any
-): SuratKeluar[] => {
-  const result = [...currentSuratKeluar];
-  const existingNos = new Set(result.map((s) => s.noSurat));
-
-  // Sync from Surat Tugas
-  for (const st of suratTugasList) {
-    if (st.noSuratTugas && !existingNos.has(st.noSuratTugas)) {
-      result.push({
-        id: `sk-sync-st-${st.id}`,
-        noAgenda: `AG-${result.length + 1}`,
-        noSurat: st.noSuratTugas,
-        kodeKlasifikasi: st.kodeKlasifikasi || '800',
-        tanggalSurat: st.tanggalSurat || new Date().toISOString().split('T')[0],
-        tujuanSurat: st.tempatTujuan || 'Dinas / Instansi Terkait',
-        perihal: `Surat Perintah Tugas: ${st.maksudTugas || 'Penugasan Dinas'}`,
-        sifat: 'Biasa',
-        lampiran: '-',
-        pengonsep: 'Tata Usaha',
-        penandatangan: identitasSekolah?.namaKepalaSekolah || 'Kepala Sekolah',
-        nipPenandatangan: identitasSekolah?.nipKepalaSekolah || '-',
-        statusVerifikasi: 'Sudah Dikirim',
-        statusDrive: 'Tersimpan',
-        sumberModul: 'surat-tugas',
-        referensiId: st.id,
-      });
-      existingNos.add(st.noSuratTugas);
-    }
-  }
-
-  // Sync from Pembuat Surat
-  for (const ps of pembuatSuratList) {
-    if (ps.noSurat && !existingNos.has(ps.noSurat)) {
-      result.push({
-        id: `sk-sync-ps-${ps.id}`,
-        noAgenda: `AG-${result.length + 1}`,
-        noSurat: ps.noSurat,
-        kodeKlasifikasi: ps.kodeKlasifikasi || '005',
-        tanggalSurat: ps.tanggalSurat || new Date().toISOString().split('T')[0],
-        tujuanSurat: ps.detailSurat?.instansiTujuan || ps.detailSurat?.sekolahTujuan || 'Pihak Berkepentingan',
-        perihal: ps.perihal || ps.jenisSuratNama || 'Surat Keluar Sekolah',
-        sifat: 'Biasa',
-        lampiran: '-',
-        pengonsep: 'Tata Usaha',
-        penandatangan: ps.penandatangan?.nama || identitasSekolah?.namaKepalaSekolah || 'Kepala Sekolah',
-        nipPenandatangan: ps.penandatangan?.nip || identitasSekolah?.nipKepalaSekolah || '-',
-        statusVerifikasi: ps.status === 'Terbit' ? 'Sudah Dikirim' : 'Draf',
-        statusDrive: 'Tersimpan',
-        sumberModul: 'pembuat-surat',
-        referensiId: ps.id,
-      });
-      existingNos.add(ps.noSurat);
-    }
-  }
-
-  return result;
 };
 
 export interface CentralSyncStepInfo {
@@ -817,12 +758,15 @@ export const runCentralSync = async (
       workingState.alumni = nonMockAlumni;
     }
 
-    // Reconcile Surat Keluar with Surat Tugas & Pembuat Surat
+    // Reconcile Surat Keluar with all 5 document modules
     workingState.suratKeluar = syncAllModulesToSuratKeluar(
       workingState.suratKeluar || [],
       workingState.suratTugas || [],
       workingState.pembuatSurat || [],
-      workingState.identitasSekolah
+      workingState.identitasSekolah,
+      workingState.skKBM || [],
+      workingState.skTugasTambahan || [],
+      workingState.skPanitiaASTS || []
     );
 
     const totalPulled =
@@ -894,12 +838,15 @@ export const runCentralSync = async (
     // -------------------------------------------------------------
     updateProgress(7, 'in-progress');
 
-    // Reconcile Surat Keluar numbering with Surat Tugas & Pembuat Surat
+    // Reconcile Surat Keluar numbering with all 5 document modules
     workingState.suratKeluar = syncAllModulesToSuratKeluar(
       workingState.suratKeluar || [],
       workingState.suratTugas || [],
       workingState.pembuatSurat || [],
-      workingState.identitasSekolah
+      workingState.identitasSekolah,
+      workingState.skKBM || [],
+      workingState.skTugasTambahan || [],
+      workingState.skPanitiaASTS || []
     );
 
     const totalSyncedItems =

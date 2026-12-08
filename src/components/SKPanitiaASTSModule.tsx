@@ -75,6 +75,7 @@ export const getLatestSuratKeluarNumber = (
     if (!s) continue;
     // Lewati jika ini adalah data SK ASTS itu sendiri yang sedang diedit
     const isThisASTSSK =
+      s.sumberModul === 'sk-panitia-asts' ||
       (currentAgendaSuratId && s.id === currentAgendaSuratId) ||
       (currentSKId && s.id === currentSKId) ||
       (s.id && s.id.startsWith('sk-panitia-asts')) ||
@@ -172,11 +173,15 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
   const nextNomorUrutOtomatis = latestSuratKeluarNomor > 0 ? latestSuratKeluarNomor + 1 : 76;
 
   const [nomorUrut, setNomorUrut] = useState<number>(() => {
-    // Jika SK ini sudah tercatat sebelumnya di agenda, pertahankan nomor urut yang sudah dicatat
-    if (savedSK?.tercatatDiAgenda && savedSK?.nomorUrut) {
+    // Jika SK ini sudah tersimpan atau tercatat sebelumnya di agenda, pertahankan nomor urut yang sudah dicatat
+    if (savedSK?.nomorUrut) {
       return savedSK.nomorUrut;
     }
-    // Jika belum tercatat, nomor urut selalu menyesuaikan dengan surat keluar terakhir + 1
+    if (savedSK?.noSK) {
+      const parsed = extractNomorUrutFromNoSurat(savedSK.noSK);
+      if (parsed !== null) return parsed;
+    }
+    // Jika belum tercatat/tersimpan, nomor urut menyesuaikan dengan surat keluar terakhir + 1
     return nextNomorUrutOtomatis;
   });
 
@@ -218,15 +223,15 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
     return savedSK?.noSK || generateNomorSuratPanitiaASTS(nomorUrut, tanggalSK, kodeKlasifikasi);
   });
 
-  // Sinkronisasi otomatis nomor urut dengan surat keluar terakhir jika belum tercatat di agenda
+  // Sinkronisasi otomatis nomor urut dengan surat keluar terakhir hanya jika draft belum pernah disimpan/tercatat
   useEffect(() => {
-    if (!tercatatDiAgenda) {
+    if (!tercatatDiAgenda && !savedSK) {
       if (nomorUrut !== nextNomorUrutOtomatis) {
         setNomorUrut(nextNomorUrutOtomatis);
         setNoSK(generateNomorSuratPanitiaASTS(nextNomorUrutOtomatis, tanggalSK, kodeKlasifikasi));
       }
     }
-  }, [nextNomorUrutOtomatis, tercatatDiAgenda]);
+  }, [nextNomorUrutOtomatis, tercatatDiAgenda, savedSK]);
 
   // Handlers for dynamic number generation
   const handleKodeKlasifikasiChange = (newKode: string) => {
@@ -374,11 +379,14 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
     agendaSuratId: agendaSuratId || savedSK?.agendaSuratId,
   });
 
-  // Trigger local save whenever key data changes
+  // Trigger local save whenever key data changes (dan otomatis daftarkan nomor SK ke Menu Surat Keluar)
   const handleSaveLocal = () => {
     const current = getCurrentSK();
     if (onSaveSK) onSaveSK(current);
-    showNotification('Perubahan parameter SK Panitia ASTS berhasil disimpan.', 'success');
+    showNotification(
+      `Perubahan parameter SK Panitia ASTS disimpan & nomor "${current.noSK}" otomatis terdaftar di Menu Surat Keluar.`,
+      'success'
+    );
   };
 
   /**
@@ -441,14 +449,20 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
    * Jika sudah tercatat (Kirim Ulang), TIDAK MEMBUAT nomor/baris baru melainkan menimpa baris yang ada untuk perbaikannya.
    */
   const handleKirimKeBukuAgenda = async () => {
+    const currentSK = getCurrentSK();
+    if (onSaveSK) onSaveSK(currentSK);
+
     if (!googleToken) {
       if (onConnectGoogle) onConnectGoogle();
+      showNotification(
+        `Nomor SK "${currentSK.noSK}" sudah terdaftar di Menu Surat Keluar lokal. Hubungkan Google untuk mencatat ke Google Sheets.`,
+        'info'
+      );
       return;
     }
 
     try {
       setIsSendingToAgenda(true);
-      const currentSK = getCurrentSK();
 
       const result = await recordSKPanitiaASTSToAgendaSuratKeluar(
         googleToken,
@@ -555,7 +569,10 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
   const handlePopulateFromPTK = () => {
     const defaultList = buildDefaultSusunanPanitiaASTS(identitasSekolah, guruPTKList);
     setSusunanPanitia(defaultList);
-    showNotification(`Susunan panitia berhasil diperbarui dengan data guru dari database PTK.`, 'success');
+    if (onSaveSK) {
+      onSaveSK({ ...getCurrentSK(), susunanPanitia: defaultList });
+    }
+    showNotification(`Susunan panitia diperbarui dari PTK & nomor SK terdaftar di Menu Surat Keluar.`, 'success');
   };
 
   // Open Add Member Modal
@@ -618,22 +635,22 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
       return;
     }
 
+    let updatedPanitia: SKPanitiaASTSMember[];
     if (editingPanitia) {
-      setSusunanPanitia((prev) =>
-        prev.map((item) =>
-          item.id === editingPanitia.id
-            ? {
-                ...item,
-                nama: panitiaForm.nama,
-                nip: panitiaForm.nip,
-                pangkatGol: panitiaForm.pangkatGol,
-                jabatanDinas: panitiaForm.jabatanDinas,
-                jabatanPanitia: panitiaForm.jabatanPanitia,
-                uraianTugas: panitiaForm.uraianTugas,
-              }
-            : item
-        )
+      updatedPanitia = susunanPanitia.map((item) =>
+        item.id === editingPanitia.id
+          ? {
+              ...item,
+              nama: panitiaForm.nama,
+              nip: panitiaForm.nip,
+              pangkatGol: panitiaForm.pangkatGol,
+              jabatanDinas: panitiaForm.jabatanDinas,
+              jabatanPanitia: panitiaForm.jabatanPanitia,
+              uraianTugas: panitiaForm.uraianTugas,
+            }
+          : item
       );
+      setSusunanPanitia(updatedPanitia);
       showNotification(`Anggota ${panitiaForm.nama} berhasil diperbarui.`, 'success');
     } else {
       const newMember: SKPanitiaASTSMember = {
@@ -645,8 +662,12 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
         jabatanPanitia: panitiaForm.jabatanPanitia,
         uraianTugas: panitiaForm.uraianTugas,
       };
-      setSusunanPanitia((prev) => [...prev, newMember]);
+      updatedPanitia = [...susunanPanitia, newMember];
+      setSusunanPanitia(updatedPanitia);
       showNotification(`Anggota ${panitiaForm.nama} berhasil ditambahkan ke susunan panitia.`, 'success');
+    }
+    if (onSaveSK) {
+      onSaveSK({ ...getCurrentSK(), susunanPanitia: updatedPanitia });
     }
 
     setIsPanitiaModalOpen(false);
@@ -719,8 +740,11 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
             </button>
 
             <button
-              onClick={() => printSKPanitiaASTSDirectly(currentSK, identitasSekolah)}
-              title="Cetak Langsung Dokumen SK & Lampiran"
+              onClick={() => {
+                if (onSaveSK) onSaveSK(currentSK);
+                printSKPanitiaASTSDirectly(currentSK, identitasSekolah);
+              }}
+              title="Cetak Langsung Dokumen SK & Lampiran (otomatis mendaftarkan nomor SK ke Menu Surat Keluar)"
               id="btn-cetak-sk-panitia-asts"
               className="inline-flex items-center space-x-2 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium rounded-lg transition-colors shadow-sm"
             >
@@ -729,7 +753,10 @@ export const SKPanitiaASTSModule: React.FC<SKPanitiaASTSModuleProps> = ({
             </button>
 
             <button
-              onClick={() => downloadSKPanitiaASTSHtmlFile(currentSK, identitasSekolah)}
+              onClick={() => {
+                if (onSaveSK) onSaveSK(currentSK);
+                downloadSKPanitiaASTSHtmlFile(currentSK, identitasSekolah);
+              }}
               title="Unduh file HTML resmi siap cetak / buka di Docs"
               id="btn-unduh-sk-panitia-asts"
               className="inline-flex items-center space-x-2 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-lg border border-slate-300 transition-colors"

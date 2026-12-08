@@ -1,4 +1,12 @@
-import { SuratKeluar, SuratTugasDinas, PembuatSuratRecord, IdentitasSekolah } from '../types';
+import {
+  SuratKeluar,
+  SuratTugasDinas,
+  PembuatSuratRecord,
+  IdentitasSekolah,
+  SKKBM,
+  SKTugasTambahan,
+  SKPanitiaASTS,
+} from '../types';
 import { extractNomorUrutFromNoSurat } from './suratTemplates';
 
 /**
@@ -28,8 +36,8 @@ export function generateAgendaFromNoSurat(noSurat: string | undefined | null, ty
 export function convertSuratTugasToSuratKeluar(
   tugas: SuratTugasDinas,
   identitas: IdentitasSekolah,
-  existingAgenda?: string,
-  existingSuratKeluarList: SuratKeluar[] = []
+  _existingAgenda?: string,
+  _existingSuratKeluarList: SuratKeluar[] = []
 ): SuratKeluar {
   return convertSuratTugasToSuratKeluarSPT(tugas, identitas);
 }
@@ -182,6 +190,119 @@ export function convertPembuatSuratToSuratKeluar(
 }
 
 /**
+ * Konversi dokumen SK KBM & Beban Ajar menjadi entri Buku Agenda Surat Keluar
+ */
+export function convertSKKBMToSuratKeluar(
+  sk: SKKBM,
+  identitas: IdentitasSekolah
+): SuratKeluar {
+  const noSK = (sk.noSK || '').trim();
+  const kode = noSK.split('/')[0]?.trim() || '400.3.12.2';
+  const noAgenda = generateAgendaFromNoSurat(noSK, 'SK');
+  const guruCount = (sk.daftarGuru || []).length;
+
+  return {
+    id: `SK-KBM-${sk.id}`,
+    noAgenda,
+    noSurat: noSK,
+    kodeKlasifikasi: kode,
+    tanggalSurat: sk.tanggalSK || new Date().toISOString().split('T')[0],
+    tujuanSurat: `Dewan Guru & Staf SMPN 2 Puriala (${guruCount} PTK)`,
+    perihal: `SK KBM & Beban Ajar (${sk.semester} T.P. ${sk.tahunAjaran}): ${sk.tentang || 'Pembagian Tugas Mengajar'}`,
+    sifat: 'Penting',
+    lampiran: '1 Berkas (Lampiran Pembagian Tugas)',
+    pengonsep: `${identitas.namaKepalaTU || 'Rustam, S.Pd.I'} (Ka TU)`,
+    penandatangan: identitas.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
+    nipPenandatangan: identitas.nipKepalaSekolah || '19710110 199412 1 0012',
+    isiSuratRingkas: `SK Pembagian Tugas Guru & Beban Mengajar Semester ${sk.semester} T.P. ${sk.tahunAjaran} (${guruCount} guru).`,
+    statusVerifikasi: 'Sudah Dikirim',
+    statusDrive: sk.statusDrive || 'Lokal Saja',
+    lampiranNama: `SK_KBM_${(noSK || 'sk').replace(/[/\\?%*:|"<>]/g, '_')}.html`,
+    sumberModul: 'sk-kbm',
+    referensiId: sk.id,
+  };
+}
+
+/**
+ * Konversi kelompok SK Tugas Tertentu / Tambahan (dikelompokkan per noSK) menjadi entri Buku Agenda Surat Keluar
+ */
+export function convertSKTugasGroupToSuratKeluar(
+  items: SKTugasTambahan[],
+  identitas: IdentitasSekolah
+): SuratKeluar {
+  const rep = items[0];
+  const noSK = (rep.noSK || '').trim();
+  const kode = noSK.split('/')[0]?.trim() || '400.3.12.2';
+  const noAgenda = generateAgendaFromNoSurat(noSK, 'SK');
+  const sampleNames = items
+    .slice(0, 3)
+    .map((i) => i.namaPetugas)
+    .filter(Boolean)
+    .join(', ');
+  const hasSavedDrive = items.some((i) => i.statusDrive === 'Tersimpan');
+
+  return {
+    id: `SK-TT-${rep.id}`,
+    noAgenda,
+    noSurat: noSK,
+    kodeKlasifikasi: kode,
+    tanggalSurat: rep.tanggalSK || new Date().toISOString().split('T')[0],
+    tujuanSurat: `Dewan Guru & PTK (${items.length} Personil Tugas Tertentu)`,
+    perihal: `SK Tugas Tertentu / Tambahan (${rep.semester || 'Ganjil'} T.P. ${rep.tahunAjaran}): ${rep.tentang || `Pembagian Tugas Tertentu T.P. ${rep.tahunAjaran}`}`,
+    sifat: 'Penting',
+    lampiran: '1 Berkas (Lampiran Tugas Tertentu)',
+    pengonsep: `${identitas.namaKepalaTU || 'Rustam, S.Pd.I'} (Ka TU)`,
+    penandatangan: identitas.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
+    nipPenandatangan: identitas.nipKepalaSekolah || '19710110 199412 1 0012',
+    isiSuratRingkas: `Penetapan tugas tambahan untuk ${items.length} PTK (${sampleNames}${items.length > 3 ? ', dll.' : ''}).`,
+    statusVerifikasi: 'Sudah Dikirim',
+    statusDrive: hasSavedDrive ? 'Tersimpan' : rep.statusDrive || 'Lokal Saja',
+    lampiranNama: `SK_Tugas_${(noSK || 'sk').replace(/[/\\?%*:|"<>]/g, '_')}.html`,
+    sumberModul: 'sk-tugas',
+    referensiId: rep.id,
+  };
+}
+
+/**
+ * Konversi dokumen SK Panitia ASTS / UTS menjadi entri Buku Agenda Surat Keluar
+ */
+export function convertSKPanitiaASTSToSuratKeluar(
+  sk: SKPanitiaASTS,
+  identitas: IdentitasSekolah
+): SuratKeluar {
+  const noSK = (sk.noSK || '').trim();
+  const num = sk.nomorUrut || extractNomorUrutFromNoSurat(noSK) || 76;
+  const yearMatch = (noSK || sk.tanggalSK || '').match(/\b(20\d{2})\b/);
+  const year = yearMatch ? yearMatch[1] : '2026';
+  const padNomor = String(num).padStart(3, '0');
+  const kode = sk.kodeKlasifikasi?.trim() || noSK.split('/')[0]?.trim() || '400.3.12.2';
+  const id =
+    sk.agendaSuratId ||
+    (sk.id && sk.id.startsWith('sk-panitia-asts') ? sk.id : `sk-panitia-asts-${sk.id || 'aktif'}`);
+
+  return {
+    id,
+    noAgenda: `${padNomor}/SK-ASTS/${year}`,
+    noSurat: noSK,
+    kodeKlasifikasi: kode,
+    tanggalSurat: sk.tanggalSK || new Date().toISOString().split('T')[0],
+    tujuanSurat: `Dewan Guru & Panitia Pelaksana ASTS (${(sk.susunanPanitia || []).length} Personil)`,
+    perihal: sk.tentang || `SK Panitia Pelaksana ASTS/UTS Semester ${sk.semester} T.P. ${sk.tahunAjaran}`,
+    sifat: 'Penting',
+    lampiran: '1 Berkas',
+    pengonsep: `${identitas.namaKepalaTU || 'Rustam, S.Pd.I'} (Ka TU / Kurikulum)`,
+    penandatangan: identitas.namaKepalaSekolah || 'ADRIS, S.Pd.,M.Si',
+    nipPenandatangan: identitas.nipKepalaSekolah || '19710110 199412 1 0012',
+    isiSuratRingkas: `SK Panitia Pelaksana Asesmen Tengah Semester (ASTS) ${sk.semester} T.P. ${sk.tahunAjaran}.`,
+    statusVerifikasi: 'Sudah Dikirim',
+    statusDrive: sk.statusDrive || 'Lokal Saja',
+    lampiranNama: `SK_Panitia_ASTS_${(noSK || 'asts').replace(/[/\\?%*:|"<>]/g, '_')}.html`,
+    sumberModul: 'sk-panitia-asts',
+    referensiId: sk.id,
+  };
+}
+
+/**
  * Tambah atau perbarui satu Surat Tugas di Buku Agenda Surat Keluar
  * Aturan Wajib: melanjutkan nomor urut terakhir dan diletakkan di baris paling bawah nomor surat yang ada.
  */
@@ -245,8 +366,103 @@ export function upsertPembuatSuratInSuratKeluar(
     }
     return true;
   });
-  const created = convertPembuatSuratToSuratKeluar(surat, identitas, undefined, result);
-  result.push(created);
+  if (normNo) {
+    const created = convertPembuatSuratToSuratKeluar(surat, identitas, undefined, result);
+    result.push(created);
+  }
+  return result;
+}
+
+/**
+ * Tambah atau perbarui satu entri SK KBM & Beban Ajar di Buku Agenda Surat Keluar
+ */
+export function upsertSKKBMInSuratKeluar(
+  currentSuratKeluar: SuratKeluar[],
+  sk: SKKBM,
+  identitas: IdentitasSekolah
+): SuratKeluar[] {
+  const normNo = (sk.noSK || '').trim().toLowerCase();
+  const result = currentSuratKeluar.filter((item) => {
+    if (item.referensiId === sk.id || item.id === `SK-KBM-${sk.id}`) {
+      return false;
+    }
+    const itemNo = (item.noSurat || '').trim().toLowerCase();
+    if (itemNo && normNo && itemNo === normNo) {
+      return false;
+    }
+    return true;
+  });
+  if (normNo) {
+    result.push(convertSKKBMToSuratKeluar(sk, identitas));
+  }
+  return result;
+}
+
+/**
+ * Sinkronkan seluruh SK Tugas Tambahan (dikelompokkan per Nomor SK unik) ke Buku Agenda Surat Keluar
+ */
+export function syncSKTugasTambahanInSuratKeluar(
+  currentSuratKeluar: SuratKeluar[],
+  skTugasList: SKTugasTambahan[],
+  identitas: IdentitasSekolah
+): SuratKeluar[] {
+  const grouped = new Map<string, SKTugasTambahan[]>();
+  (skTugasList || []).forEach((item) => {
+    const normNo = (item.noSK || '').trim().toLowerCase();
+    if (!normNo) return;
+    const arr = grouped.get(normNo) || [];
+    arr.push(item);
+    grouped.set(normNo, arr);
+  });
+
+  const result = currentSuratKeluar.filter((sk) => {
+    if (sk.sumberModul === 'sk-tugas' || sk.id.startsWith('SK-TT-')) {
+      return false;
+    }
+    const skNo = (sk.noSurat || '').trim().toLowerCase();
+    if (skNo && grouped.has(skNo)) {
+      return false;
+    }
+    return true;
+  });
+
+  grouped.forEach((items) => {
+    result.push(convertSKTugasGroupToSuratKeluar(items, identitas));
+  });
+
+  return result;
+}
+
+/**
+ * Tambah atau perbarui SK Panitia ASTS/UTS ke Buku Agenda Surat Keluar
+ */
+export function upsertSKPanitiaASTSInSuratKeluar(
+  currentSuratKeluar: SuratKeluar[],
+  sk: SKPanitiaASTS,
+  identitas: IdentitasSekolah
+): SuratKeluar[] {
+  const normNo = (sk.noSK || '').trim().toLowerCase();
+  const targetRecord = convertSKPanitiaASTSToSuratKeluar(sk, identitas);
+
+  const result = currentSuratKeluar.filter((item) => {
+    if (
+      item.id === targetRecord.id ||
+      (sk.agendaSuratId && item.id === sk.agendaSuratId) ||
+      item.referensiId === sk.id ||
+      (item.id.startsWith('sk-panitia-asts') && sk.id === 'sk-panitia-asts-aktif')
+    ) {
+      return false;
+    }
+    const itemNo = (item.noSurat || '').trim().toLowerCase();
+    if (itemNo && normNo && itemNo === normNo) {
+      return false;
+    }
+    return true;
+  });
+
+  if (normNo) {
+    result.push(targetRecord);
+  }
   return result;
 }
 
@@ -260,29 +476,57 @@ export function removeModuleFromSuratKeluar(
   return currentSuratKeluar.filter(
     (sk) =>
       sk.referensiId !== referensiId &&
+      sk.id !== referensiId &&
       sk.id !== `SK-ST-${referensiId}` &&
       sk.id !== `SK-ST-${referensiId}-SPT` &&
       sk.id !== `SK-ST-${referensiId}-SPPD` &&
-      sk.id !== `SK-PS-${referensiId}`
+      sk.id !== `SK-PS-${referensiId}` &&
+      sk.id !== `SK-KBM-${referensiId}` &&
+      sk.id !== `SK-TT-${referensiId}` &&
+      sk.id !== `sk-panitia-asts-${referensiId}`
   );
 }
 
 /**
- * Sinkronisasi seluruh Surat Tugas dan Pembuat Surat ke Surat Keluar
+ * Sinkronisasi seluruh 5 modul persuratan & SK ke Menu Surat Keluar:
+ * 1. SK KBM & Beban Ajar
+ * 2. SK Tugas Tertentu / Tambahan
+ * 3. SK Panitia ASTS / UTS
+ * 4. Surat Tugas Dinas (SPT & SPPD)
+ * 5. Pembuat Surat
  */
 export function syncAllModulesToSuratKeluar(
   currentSuratKeluar: SuratKeluar[],
   suratTugasList: SuratTugasDinas[],
   pembuatSuratList: PembuatSuratRecord[],
-  identitas: IdentitasSekolah
+  identitas: IdentitasSekolah,
+  skKBMList: SKKBM[] = [],
+  skTugasTambahanList: SKTugasTambahan[] = [],
+  skPanitiaASTSList: SKPanitiaASTS[] = []
 ): SuratKeluar[] {
   const moduleNoSuratSet = new Set<string>();
-  suratTugasList.forEach((st) => {
+  (suratTugasList || []).forEach((st) => {
     if (st.noSuratTugas) moduleNoSuratSet.add(st.noSuratTugas.trim().toLowerCase());
     if (st.noSPPD) moduleNoSuratSet.add(st.noSPPD.trim().toLowerCase());
   });
-  pembuatSuratList.forEach((ps) => {
+  (pembuatSuratList || []).forEach((ps) => {
     if (ps.noSurat) moduleNoSuratSet.add(ps.noSurat.trim().toLowerCase());
+  });
+  (skKBMList || []).forEach((sk) => {
+    if (sk.noSK) moduleNoSuratSet.add(sk.noSK.trim().toLowerCase());
+  });
+  const skTugasGroups = new Map<string, SKTugasTambahan[]>();
+  (skTugasTambahanList || []).forEach((tt) => {
+    const normNo = (tt.noSK || '').trim().toLowerCase();
+    if (!normNo) return;
+    moduleNoSuratSet.add(normNo);
+    const arr = skTugasGroups.get(normNo) || [];
+    arr.push(tt);
+    skTugasGroups.set(normNo, arr);
+  });
+  const hasSavedASTS = (skPanitiaASTSList || []).length > 0;
+  (skPanitiaASTSList || []).forEach((asts) => {
+    if (asts.noSK) moduleNoSuratSet.add(asts.noSK.trim().toLowerCase());
   });
 
   // Filter out all auto-synced entries and any matching noSurat duplicates to avoid corruption
@@ -290,8 +534,21 @@ export function syncAllModulesToSuratKeluar(
     if (
       sk.sumberModul === 'surat-tugas' ||
       sk.sumberModul === 'pembuat-surat' ||
+      sk.sumberModul === 'sk-kbm' ||
+      sk.sumberModul === 'sk-tugas' ||
       sk.id.startsWith('SK-ST-') ||
-      sk.id.startsWith('SK-PS-')
+      sk.id.startsWith('SK-PS-') ||
+      sk.id.startsWith('SK-KBM-') ||
+      sk.id.startsWith('SK-TT-') ||
+      sk.id.startsWith('sk-sync-')
+    ) {
+      return false;
+    }
+    if (
+      hasSavedASTS &&
+      (sk.sumberModul === 'sk-panitia-asts' ||
+        sk.id.startsWith('sk-panitia-asts') ||
+        (sk.noAgenda && sk.noAgenda.includes('SK-ASTS')))
     ) {
       return false;
     }
@@ -302,22 +559,40 @@ export function syncAllModulesToSuratKeluar(
     return true;
   });
 
-  // 1. Rebuild and push Surat Tugas (separated into SPT and SPPD)
-  suratTugasList.forEach((st) => {
-    if (st.noSuratTugas) {
-      const spt = convertSuratTugasToSuratKeluarSPT(st, identitas);
-      resultList.push(spt);
-    }
-    if (st.noSPPD) {
-      const sppd = convertSuratTugasToSuratKeluarSPPD(st, identitas);
-      resultList.push(sppd);
+  // 1. Rebuild and push SK KBM & Beban Ajar
+  (skKBMList || []).forEach((sk) => {
+    if (sk.noSK && sk.noSK.trim()) {
+      resultList.push(convertSKKBMToSuratKeluar(sk, identitas));
     }
   });
 
-  // 2. Rebuild and push Pembuat Surat
-  pembuatSuratList.forEach((ps) => {
-    const created = convertPembuatSuratToSuratKeluar(ps, identitas, undefined, resultList);
-    resultList.push(created);
+  // 2. Rebuild and push SK Tugas Tertentu (per unique noSK)
+  skTugasGroups.forEach((items) => {
+    resultList.push(convertSKTugasGroupToSuratKeluar(items, identitas));
+  });
+
+  // 3. Rebuild and push SK Panitia ASTS / UTS
+  (skPanitiaASTSList || []).forEach((asts) => {
+    if (asts.noSK && asts.noSK.trim()) {
+      resultList.push(convertSKPanitiaASTSToSuratKeluar(asts, identitas));
+    }
+  });
+
+  // 4. Rebuild and push Surat Tugas (separated into SPT and SPPD)
+  (suratTugasList || []).forEach((st) => {
+    if (st.noSuratTugas) {
+      resultList.push(convertSuratTugasToSuratKeluarSPT(st, identitas));
+    }
+    if (st.noSPPD) {
+      resultList.push(convertSuratTugasToSuratKeluarSPPD(st, identitas));
+    }
+  });
+
+  // 5. Rebuild and push Pembuat Surat
+  (pembuatSuratList || []).forEach((ps) => {
+    if (ps.noSurat && ps.noSurat.trim()) {
+      resultList.push(convertPembuatSuratToSuratKeluar(ps, identitas, undefined, resultList));
+    }
   });
 
   return resultList;
