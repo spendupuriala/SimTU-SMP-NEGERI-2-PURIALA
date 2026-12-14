@@ -661,14 +661,16 @@ export default function App() {
   const handleBatchSuratKeluar = (newList: SuratKeluar[], mode: 'replace' | 'merge') => {
     updateData(
       (prev) => {
-        let updatedList: SuratKeluar[];
         if (mode === 'replace') {
-          updatedList = newList;
-        } else {
-          const existingNoSuratSet = new Set(prev.suratKeluar.map((s) => s.noSurat.toLowerCase().trim()));
-          const filteredNew = newList.filter((s) => !existingNoSuratSet.has(s.noSurat.toLowerCase().trim()));
-          updatedList = [...prev.suratKeluar, ...filteredNew];
+          return {
+            ...prev,
+            suratKeluar: newList,
+          };
         }
+
+        const existingNoSuratSet = new Set(prev.suratKeluar.map((s) => s.noSurat.toLowerCase().trim()));
+        const filteredNew = newList.filter((s) => !existingNoSuratSet.has(s.noSurat.toLowerCase().trim()));
+        const updatedList = [...prev.suratKeluar, ...filteredNew];
         return {
           ...prev,
           suratKeluar: syncAllModulesToSuratKeluar(

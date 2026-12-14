@@ -12,6 +12,57 @@ import {
 const SHEETS_API_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_URL = 'https://www.googleapis.com/drive/v3';
 
+// Quota-protection caches (Sheets API allows ~60 read requests/min/user)
+const METADATA_CACHE_TTL_MS = 3 * 60 * 1000;
+const ALL_SPREADSHEETS_CACHE_TTL_MS = 2 * 60 * 1000;
+const KODE_CACHE_TTL_MS = 3 * 60 * 1000;
+
+const metadataCache = new Map<string, { data: { title: string; sheetNames: string[] }; expiresAt: number }>();
+const metadataInFlight = new Map<string, Promise<{ title: string; sheetNames: string[] }>>();
+
+const kodeKlasifikasiCache = new Map<string, { data: KodeKlasifikasiSurat[]; expiresAt: number }>();
+const kodeKlasifikasiInFlight = new Map<string, Promise<KodeKlasifikasiSurat[]>>();
+
+let allDriveSpreadsheetsCache: {
+  tokenPrefix: string;
+  data: { id: string; name: string; folderName?: string; webViewLink?: string; sheetNames: string[] }[];
+  expiresAt: number;
+} | null = null;
+let allDriveSpreadsheetsInFlight: Promise<
+  { id: string; name: string; folderName?: string; webViewLink?: string; sheetNames: string[] }[]
+> | null = null;
+
+export const invalidateSpreadsheetMetadataCache = (spreadsheetId?: string) => {
+  if (spreadsheetId) {
+    metadataCache.delete(spreadsheetId);
+    kodeKlasifikasiCache.delete(spreadsheetId);
+  } else {
+    metadataCache.clear();
+    kodeKlasifikasiCache.clear();
+  }
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const sheetsFetchWithRetry = async (
+  url: string,
+  init: RequestInit,
+  maxRetries: number = 2
+): Promise<Response> => {
+  let lastRes: Response | null = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetch(url, init);
+    lastRes = res;
+    if (res.status !== 429 && res.status !== 503) {
+      return res;
+    }
+    if (attempt < maxRetries) {
+      await sleep(1200 * (attempt + 1));
+    }
+  }
+  return lastRes as Response;
+};
+
 export const DEFAULT_KODE_KLASIFIKASI: KodeKlasifikasiSurat[] = [
   // --- KELOMPOK 400: PENDIDIKAN & KEBUDAYAAN (PERMENDAGRI / PERMENDIKBUD) ---
   {
@@ -371,26 +422,57 @@ export const searchTataUsahaSpreadsheets = async (
 };
 
 /**
- * Gets sheet names inside a spreadsheet
+ * Gets sheet names inside a spreadsheet (cached + deduplicated + 429 retry)
  */
 export const getSpreadsheetMetadata = async (
   accessToken: string,
-  spreadsheetId: string
+  spreadsheetId: string,
+  forceRefresh: boolean = false
 ): Promise<{ title: string; sheetNames: string[] }> => {
-  const response = await fetch(`${SHEETS_API_URL}/${spreadsheetId}?fields=properties.title,sheets.properties.title`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Gagal mengambil metadata spreadsheet (${response.status})`);
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = metadataCache.get(spreadsheetId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existingPromise = metadataInFlight.get(spreadsheetId);
+    if (existingPromise) {
+      return existingPromise;
+    }
   }
 
-  const data = await response.json();
-  const title = data.properties?.title || 'Spreadsheet';
-  const sheetNames = (data.sheets || []).map((s: any) => s.properties?.title || '');
+  const fetchPromise = (async () => {
+    const response = await sheetsFetchWithRetry(
+      `${SHEETS_API_URL}/${spreadsheetId}?fields=properties.title,sheets.properties.title`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
 
-  return { title, sheetNames };
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err?.error?.message || `Gagal mengambil metadata spreadsheet (${response.status})`);
+    }
+
+    const data = await response.json();
+    const title = data.properties?.title || 'Spreadsheet';
+    const sheetNames = (data.sheets || []).map((s: any) => s.properties?.title || '');
+    const result = { title, sheetNames };
+
+    metadataCache.set(spreadsheetId, {
+      data: result,
+      expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
+    });
+
+    return result;
+  })();
+
+  metadataInFlight.set(spreadsheetId, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    metadataInFlight.delete(spreadsheetId);
+  }
 };
 
 /**
@@ -435,32 +517,146 @@ export const resolveSheetTabName = async (
 };
 
 /**
- * Reads values from a specific sheet, automatically resolving tab name if needed
+ * Resolves the closest matching tab name specifically for Surat Keluar sheets
+ * (NEVER falls back to SURAT MASUK / KOTAK MASUK / KODE NOMOR SURAT)
+ */
+export const resolveSuratKeluarTabName = async (
+  accessToken: string,
+  spreadsheetId: string,
+  preferredSheetName?: string
+): Promise<string> => {
+  try {
+    const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+    const sheetNames = meta.sheetNames || [];
+    if (sheetNames.length === 0) {
+      return preferredSheetName || '2026';
+    }
+
+    const isForbiddenTab = (name: string) => {
+      const l = name.toLowerCase();
+      return (
+        l.includes('masuk') ||
+        l.includes('inbox') ||
+        l.includes('kode nomor') ||
+        l.includes('kode_nomor') ||
+        l.includes('ptk') ||
+        l.includes('induk') ||
+        l.includes('alumni')
+      );
+    };
+
+    const candidates: string[] = [];
+    if (preferredSheetName && !isForbiddenTab(preferredSheetName)) {
+      candidates.push(preferredSheetName);
+    }
+    candidates.push(
+      '2026',
+      'SURAT KELUAR',
+      'Surat Keluar',
+      'SURAT_KELUAR',
+      'AGENDA SURAT KELUAR',
+      'BUKU AGENDA SURAT KELUAR',
+      'REGISTER',
+      'Register',
+      'Buku Agenda',
+      'Nomor Surat'
+    );
+
+    // 1. Exact case-insensitive match
+    for (const cand of candidates) {
+      const found = sheetNames.find(
+        (s) => !isForbiddenTab(s) && s.toLowerCase().trim() === cand.toLowerCase().trim()
+      );
+      if (found) return found;
+    }
+
+    // 2. Partial keyword match strictly for Surat Keluar tabs
+    const keywordMatch = sheetNames.find((s) => {
+      if (isForbiddenTab(s)) return false;
+      const l = s.toLowerCase();
+      return l.includes('keluar') || l.includes('2026') || l.includes('agenda') || l.includes('register');
+    });
+    if (keywordMatch) return keywordMatch;
+
+    // 3. Fallback to first non-forbidden tab
+    const firstSafe = sheetNames.find((s) => !isForbiddenTab(s));
+    return firstSafe || preferredSheetName || sheetNames[0];
+  } catch (err) {
+    console.warn('resolveSuratKeluarTabName warning:', err);
+    return preferredSheetName || '2026';
+  }
+};
+
+/**
+ * Reads values from a specific sheet, resolving tab name accurately according to sheet type
  */
 export const readSheetData = async (
   accessToken: string,
   spreadsheetId: string,
   sheetName: string = 'SURAT MASUK'
 ): Promise<string[][]> => {
-  let targetSheetName = sheetName;
+  const hasExplicitRange = sheetName.includes('!');
+  const rawBaseName = hasExplicitRange ? sheetName.split('!')[0] : sheetName;
+  const baseSheetName = rawBaseName.replace(/^'+|'+$/g, '').replace(/''/g, "'");
+  const explicitRangeSuffix = hasExplicitRange ? sheetName.split('!')[1] : '';
+
+  let targetSheetName = baseSheetName;
   try {
-    targetSheetName = await resolveSheetTabName(accessToken, spreadsheetId, [
-      sheetName,
-      'KOTAK MASUK',
-      'SURAT MASUK',
-      'Kotak Masuk',
-      'Surat Masuk',
-      'Kotak_Masuk',
-      'Surat_Masuk',
-      'INBOX',
-      'Inbox',
-    ]);
+    const lowerReq = (baseSheetName || '').toLowerCase().trim();
+    const isSuratMasukReq =
+      lowerReq === '' || lowerReq.includes('masuk') || lowerReq.includes('inbox');
+    const isSuratKeluarReq =
+      lowerReq.includes('keluar') ||
+      lowerReq === '2026' ||
+      lowerReq.includes('register') ||
+      lowerReq.includes('agenda');
+
+    if (isSuratMasukReq) {
+      targetSheetName = await resolveSheetTabName(accessToken, spreadsheetId, [
+        baseSheetName,
+        'KOTAK MASUK',
+        'SURAT MASUK',
+        'Kotak Masuk',
+        'Surat Masuk',
+        'Kotak_Masuk',
+        'Surat_Masuk',
+        'INBOX',
+        'Inbox',
+      ]);
+    } else if (isSuratKeluarReq) {
+      targetSheetName = await resolveSuratKeluarTabName(accessToken, spreadsheetId, baseSheetName);
+    } else {
+      const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+      const exact = (meta.sheetNames || []).find(
+        (s) => s.toLowerCase().trim() === lowerReq
+      );
+      if (exact) targetSheetName = exact;
+    }
   } catch (e) {
     console.warn('Auto resolve tab warning:', e);
   }
 
-  const range = encodeURIComponent(targetSheetName);
-  const response = await fetch(
+  let rangeParam = targetSheetName;
+  const quotedTab = /^[a-zA-Z0-9_]+$/.test(targetSheetName)
+    ? targetSheetName
+    : `'${targetSheetName.replace(/'/g, "''")}'`;
+
+  if (hasExplicitRange && explicitRangeSuffix) {
+    rangeParam = `${quotedTab}!${explicitRangeSuffix}`;
+  } else {
+    const lowerTarget = targetSheetName.toLowerCase().trim();
+    const isSKTarget =
+      lowerTarget === '2026' ||
+      lowerTarget.includes('keluar') ||
+      lowerTarget.includes('register') ||
+      lowerTarget.includes('agenda');
+    if (isSKTarget) {
+      rangeParam = `${quotedTab}!A:L`;
+    }
+  }
+
+  const range = encodeURIComponent(rangeParam);
+  const response = await sheetsFetchWithRetry(
     `${SHEETS_API_URL}/${spreadsheetId}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -802,6 +998,7 @@ export const writeTemplatePreservingDataToSheet = async (
           ],
         }),
       });
+      invalidateSpreadsheetMetadataCache(spreadsheetId);
     }
   } catch (e) {
     console.warn(`Could not verify/add sheet tab "${sheetName}":`, e);
@@ -967,6 +1164,7 @@ export const writeSuratMasukToSheet = async (
           ],
         }),
       });
+      invalidateSpreadsheetMetadataCache(spreadsheetId);
     }
   } catch (e) {
     console.warn(`Could not verify/add sheet tab "${sheetName}":`, e);
@@ -1208,70 +1406,156 @@ export const searchNomorSuratSpreadsheets = async (
 };
 
 /**
- * Parses raw 2D array rows from sheet '2026' into SuratKeluar array
+ * Parses raw 2D array rows from Surat Keluar sheet ('SURAT KELUAR' / '2026') into SuratKeluar array.
+ * Uses scored multi-row header detection and priority-based column matching so title banners,
+ * repeated headers, guide number rows, and footer signature blocks are accurately skipped.
  */
 export const parseSuratKeluarFromRows = (rawRows: string[][]): ParsedSheetSuratKeluar => {
   if (!rawRows || rawRows.length === 0) {
     return { headers: [], rawRows: [], suratList: [], unmappedColumns: [] };
   }
 
-  // Find header row (the first row containing keywords like 'nomor', 'perihal', 'tujuan', 'agenda', 'tanggal')
+  // 1. Detect Header Row using scored keyword matching across the first 15 rows
+  const headerKeywords = [
+    'no. agenda', 'no agenda', 'nomor agenda', 'agenda',
+    'kode klasifikasi', 'kode surat', 'klasifikasi', 'kode',
+    'nomor surat', 'no. surat', 'no surat', 'no_surat',
+    'tanggal surat', 'tgl surat', 'tgl. surat', 'tanggal', 'tgl',
+    'tujuan surat', 'dikirim kepada', 'tujuan', 'kepada', 'penerima',
+    'perihal', 'isi ringkas', 'isi pokok', 'uraian', 'tentang', 'hal',
+    'sifat', 'lampiran', 'pengonsep', 'penandatangan', 'status'
+  ];
+
   let headerRowIndex = 0;
-  for (let i = 0; i < Math.min(rawRows.length, 5); i++) {
-    const rowStr = rawRows[i].map((c) => String(c || '').toLowerCase()).join(' ');
-    if (
-      rowStr.includes('perihal') ||
-      rowStr.includes('nomor') ||
-      rowStr.includes('tujuan') ||
-      rowStr.includes('kepada') ||
-      rowStr.includes('agenda') ||
-      rowStr.includes('klasifikasi')
-    ) {
+  let maxScore = 0;
+  const maxHeaderSearch = Math.min(15, rawRows.length);
+
+  for (let i = 0; i < maxHeaderSearch; i++) {
+    const row = rawRows[i];
+    if (!row || row.length === 0) continue;
+
+    let score = 0;
+    row.forEach((cell) => {
+      const cellText = String(cell || '').toLowerCase().trim();
+      if (!cellText) return;
+      if (headerKeywords.some((kw) => cellText.includes(kw))) {
+        score++;
+      }
+    });
+
+    if (score > maxScore) {
+      maxScore = score;
       headerRowIndex = i;
-      break;
     }
   }
 
-  const headers = rawRows[headerRowIndex].map((h) => String(h || '').trim());
+  if (maxScore < 2) {
+    headerRowIndex = 0;
+  }
+
+  const headers = (rawRows[headerRowIndex] || []).map((h) => String(h || '').trim());
   const dataRows = rawRows.slice(headerRowIndex + 1);
 
-  const findColIndex = (keywords: string[]): number => {
-    return headers.findIndex((h) => {
-      const lower = (h || '').toLowerCase().trim();
-      return keywords.some((kw) => lower.includes(kw.toLowerCase()));
-    });
+  // Priority-based column matching: checks highest-priority keyword across ALL headers first
+  const findColIndexByPriority = (keywords: string[], excludedCols: number[] = []): number => {
+    for (const kw of keywords) {
+      const kwLower = kw.toLowerCase();
+      const idx = headers.findIndex((h, i) => {
+        if (excludedCols.includes(i)) return false;
+        const lower = (h || '').toLowerCase().trim();
+        return lower === kwLower || lower.includes(kwLower);
+      });
+      if (idx !== -1) return idx;
+    }
+    return -1;
   };
 
-  let colNoAgenda = findColIndex(['no. agenda', 'nomor agenda', 'no agenda', 'agenda', 'no urut', 'urut', 'no.']);
-  let colKodeKlasifikasi = findColIndex(['kode klasifikasi', 'kode', 'klasifikasi', 'kode surat']);
-  let colNoSurat = findColIndex(['nomor surat', 'no surat', 'no. surat', 'no_surat', 'nomor']);
-  let colTanggalSurat = findColIndex(['tgl surat', 'tanggal surat', 'tgl. surat', 'tanggal', 'tgl', 'tgl_surat']);
-  let colTujuanSurat = findColIndex(['tujuan surat', 'dikirim kepada', 'kepada', 'tujuan', 'penerima', 'alamat tujuan', 'instansi']);
-  let colPerihal = findColIndex(['perihal', 'isi ringkas', 'hal', 'isi surat', 'tentang', 'ringkasan', 'uraian', 'isi pokok']);
-  let colSifat = findColIndex(['sifat surat', 'sifat', 'klasifikasi sifat']);
-  let colLampiran = findColIndex(['lampiran', 'lamp', 'berkas']);
-  let colPengonsep = findColIndex(['pengonsep', 'konseptor', 'pembuat', 'ka tu', 'konsep']);
-  let colPenandatangan = findColIndex(['penandatangan', 'ttd', 'pejabat', 'kepala sekolah', 'ditandatangani']);
-  let colStatus = findColIndex(['status verifikasi', 'status', 'keterangan', 'ket']);
+  let colNoUrut = headers.findIndex((h) => {
+    const lower = (h || '').toLowerCase().trim();
+    return lower === 'no' || lower === 'no.' || lower === 'nomor urut' || lower === 'no urut';
+  });
 
-  // Position-based fallbacks for typical Indonesian school book numbering format
-  if (headers.length >= 5) {
-    if (colNoSurat === -1) {
-      if (headers.length > 3) colNoSurat = 3;
-      else if (headers.length > 2) colNoSurat = 2;
-      else if (headers.length > 1) colNoSurat = 1;
-    }
-    if (colTanggalSurat === -1 && headers.length > 4) colTanggalSurat = 4;
-    if (colTujuanSurat === -1 && headers.length > 5) colTujuanSurat = 5;
-    if (colPerihal === -1 && headers.length > 6) colPerihal = 6;
+  let colNoSurat = findColIndexByPriority([
+    'nomor surat',
+    'no. surat',
+    'no surat',
+    'no_surat',
+    'nomor',
+  ], colNoUrut >= 0 ? [colNoUrut] : []);
+
+  if (colNoSurat === -1) {
+    colNoSurat = findColIndexByPriority(['nomor surat', 'no. surat', 'no surat', 'no_surat', 'nomor']);
   }
+
+  let colNoAgenda = findColIndexByPriority(
+    ['no. agenda', 'nomor agenda', 'no agenda', 'no_agenda', 'agenda'],
+    colNoSurat >= 0 ? [colNoSurat] : []
+  );
+
+  let colKodeKlasifikasi = findColIndexByPriority(
+    ['kode klasifikasi', 'kode surat', 'klasifikasi', 'kode'],
+    [colNoSurat, colNoAgenda].filter((x) => x >= 0)
+  );
+
+  let colTanggalSurat = findColIndexByPriority(
+    ['tanggal surat', 'tgl surat', 'tgl. surat', 'tgl_surat', 'tanggal', 'tgl'],
+    [colNoSurat, colNoAgenda, colKodeKlasifikasi].filter((x) => x >= 0)
+  );
+
+  let colTujuanSurat = findColIndexByPriority(
+    ['tujuan surat', 'dikirim kepada', 'alamat tujuan', 'kepada', 'tujuan', 'penerima', 'instansi'],
+    [colNoSurat, colNoAgenda, colKodeKlasifikasi, colTanggalSurat].filter((x) => x >= 0)
+  );
+
+  let colPerihal = findColIndexByPriority(
+    ['perihal / isi ringkas', 'perihal', 'isi ringkas', 'isi pokok', 'uraian', 'isi surat', 'tentang', 'hal'],
+    [colNoSurat, colNoAgenda, colKodeKlasifikasi, colTanggalSurat, colTujuanSurat].filter((x) => x >= 0)
+  );
+
+  let colSifat = findColIndexByPriority(
+    ['sifat surat', 'sifat'],
+    [colNoSurat, colKodeKlasifikasi, colPerihal].filter((x) => x >= 0)
+  );
+  let colLampiran = findColIndexByPriority(
+    ['lampiran', 'berkas', 'lamp'],
+    [colNoSurat, colPerihal].filter((x) => x >= 0)
+  );
+  let colPengonsep = findColIndexByPriority(
+    ['pengonsep', 'konseptor', 'konsep', 'pembuat'],
+    [colNoSurat, colTujuanSurat, colPerihal].filter((x) => x >= 0)
+  );
+  let colPenandatangan = findColIndexByPriority(
+    ['penandatangan', 'ditandatangani', 'kepala sekolah', 'ttd', 'pejabat'],
+    [colNoSurat, colTujuanSurat, colPerihal, colPengonsep].filter((x) => x >= 0)
+  );
+  let colStatus = findColIndexByPriority(
+    ['status verifikasi', 'status kirim', 'status', 'keterangan', 'ket'],
+    [colNoSurat, colPerihal, colSifat].filter((x) => x >= 0)
+  );
+
+  // Position-based fallbacks matching standard 12-column format (A:L)
+  // Col A (0): No, Col B (1): No. Agenda, Col C (2): Kode, Col D (3): Nomor Surat, Col E (4): Tanggal, Col F (5): Tujuan, Col G (6): Perihal
+  if (colNoSurat === -1) {
+    colNoSurat = 3;
+  }
+  if (colNoAgenda === -1 && headers.length > 1) colNoAgenda = 1;
+  if (colKodeKlasifikasi === -1 && headers.length > 2) colKodeKlasifikasi = 2;
+  if (colTanggalSurat === -1 && headers.length > 4) colTanggalSurat = 4;
+  if (colTujuanSurat === -1 && headers.length > 5) colTujuanSurat = 5;
+  if (colPerihal === -1 && headers.length > 6) colPerihal = 6;
+  if (colSifat === -1 && headers.length > 7) colSifat = 7;
+  if (colLampiran === -1 && headers.length > 8) colLampiran = 8;
+  if (colPengonsep === -1 && headers.length > 9) colPengonsep = 9;
+  if (colPenandatangan === -1 && headers.length > 10) colPenandatangan = 10;
+  if (colStatus === -1 && headers.length > 11) colStatus = 11;
 
   const suratList: SuratKeluar[] = [];
 
   dataRows.forEach((row, idx) => {
-    // Skip empty rows
-    const isRowEmpty = row.every((c) => !c || String(c).trim() === '');
-    if (isRowEmpty) return;
+    // 1. Skip completely empty rows
+    if (!row || row.length === 0 || row.every((c) => !c || String(c).trim() === '')) {
+      return;
+    }
 
     const getVal = (colIdx: number) => {
       if (colIdx >= 0 && colIdx < row.length) {
@@ -1280,10 +1564,49 @@ export const parseSuratKeluarFromRows = (rawRows: string[][]): ParsedSheetSuratK
       return '';
     };
 
-    const rawNoSurat = getVal(colNoSurat);
+    // Prioritize mapped Nomor Surat column (default Column D / index 3); fallback directly to Column D if needed
+    const rawNoSurat = getVal(colNoSurat) || (colNoSurat !== 3 ? getVal(3) : '');
+    const rawNoSuratLower = rawNoSurat.toLowerCase().trim();
+
+    // 2. Include all rows where Nomor Surat (Column D) is non-empty, except header / guide / literal signature-only lines in Column D
+    if (!rawNoSurat) {
+      return;
+    }
+
+    // Skip repeated header rows where Column D itself is the header title
+    if (
+      rawNoSuratLower === 'nomor surat' ||
+      rawNoSuratLower === 'no. surat' ||
+      rawNoSuratLower === 'no surat' ||
+      rawNoSuratLower === 'no_surat' ||
+      rawNoSuratLower === 'nomor'
+    ) {
+      return;
+    }
+
+    // Skip numeric column-index guide rows like ["1", "2", "3", "4", ...]
+    const nonEmptyCells = row.map((c) => String(c || '').trim()).filter(Boolean);
+    if (
+      nonEmptyCells.length >= 4 &&
+      /^\d{1,2}$/.test(rawNoSurat) &&
+      parseInt(rawNoSurat, 10) <= 12 &&
+      nonEmptyCells.every((c) => /^\d{1,2}$/.test(c) && parseInt(c, 10) <= 25)
+    ) {
+      return;
+    }
+
+    // Skip ONLY if the Nomor Surat cell (Column D) itself is a signature label, never filtering by Status Verifikasi or other columns
+    if (
+      rawNoSuratLower.startsWith('mengetahui') ||
+      rawNoSuratLower.startsWith('nip.') ||
+      rawNoSuratLower.startsWith('kepala smp')
+    ) {
+      return;
+    }
+
     const rawPerihal = getVal(colPerihal);
     const rawTujuan = getVal(colTujuanSurat);
-    const rawNoAgenda = getVal(colNoAgenda);
+    const rawNoAgenda = getVal(colNoAgenda) || (colNoUrut >= 0 && colNoAgenda === -1 ? getVal(colNoUrut) : '');
     const rawTglSurat = getVal(colTanggalSurat);
     const rawKode = getVal(colKodeKlasifikasi);
     const rawSifat = getVal(colSifat);
@@ -1291,9 +1614,6 @@ export const parseSuratKeluarFromRows = (rawRows: string[][]): ParsedSheetSuratK
     const rawPengonsep = getVal(colPengonsep);
     const rawPenandatangan = getVal(colPenandatangan);
     const rawStatus = getVal(colStatus);
-
-    // If the row has neither noSurat nor perihal nor tujuan, skip
-    if (!rawNoSurat && !rawPerihal && !rawTujuan) return;
 
     // Normalize Sifat
     let sifat: SifatSurat = 'Biasa';
@@ -1303,7 +1623,7 @@ export const parseSuratKeluarFromRows = (rawRows: string[][]): ParsedSheetSuratK
     else if (lowerSifat.includes('segera')) sifat = 'Segera';
     else if (lowerSifat.includes('penting')) sifat = 'Penting';
 
-    // Normalize Status Verifikasi
+    // Normalize Status Verifikasi (never drops any row regardless of status value or emptiness)
     let statusVerifikasi: SuratKeluar['statusVerifikasi'] = 'Sudah Dikirim';
     const lowerStatus = rawStatus.toLowerCase();
     if (lowerStatus.includes('draf') || lowerStatus.includes('draft')) statusVerifikasi = 'Draf';
@@ -1311,48 +1631,39 @@ export const parseSuratKeluarFromRows = (rawRows: string[][]): ParsedSheetSuratK
     else if (lowerStatus.includes('arsip')) statusVerifikasi = 'Arsip';
     else if (lowerStatus.includes('kirim') || lowerStatus.includes('dikirim') || lowerStatus.includes('terkirim') || lowerStatus.includes('selesai')) statusVerifikasi = 'Sudah Dikirim';
 
-    // Format Date ISO
-    const formatDate = (dStr: string) => {
-      if (!dStr) return new Date().toISOString().split('T')[0];
-      if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return dStr;
-      // parse dd/mm/yyyy or dd-mm-yyyy
-      const parts = dStr.split(/[\/\-.]/);
-      if (parts.length === 3) {
-        if (parts[2].length === 4) {
-          const day = parts[0].padStart(2, '0');
-          const month = parts[1].padStart(2, '0');
-          const year = parts[2];
-          return `${year}-${month}-${day}`;
-        }
-      }
-      return dStr;
-    };
+    const formattedTanggalSurat = formatSheetDate(rawTglSurat) || new Date().toISOString().split('T')[0];
 
-    // Extract or infer kode klasifikasi
+    // Extract or infer kode klasifikasi (supports multi-segment codes like 400.3.12.2)
     let kodeKlasifikasi = rawKode || '421.3';
     if (!rawKode && rawNoSurat) {
-      const matchKode = rawNoSurat.match(/^([0-9]{3}(\.[0-9]+)?)/);
+      const matchKode = rawNoSurat.match(/^([0-9]+(?:\.[0-9]+)*)/);
       if (matchKode) {
         kodeKlasifikasi = matchKode[1];
       }
     }
 
-    const agendaNum = rawNoAgenda || String(idx + 1).padStart(3, '0') + '/SK/2026';
+    const currentItemNum = suratList.length + 1;
+    const yearForAgenda = formattedTanggalSurat.slice(0, 4) || '2026';
+    let agendaNum = rawNoAgenda;
+    if (!agendaNum || /^\d+$/.test(agendaNum)) {
+      const num = agendaNum ? parseInt(agendaNum, 10) : currentItemNum;
+      agendaNum = `${String(num).padStart(3, '0')}/SK/${yearForAgenda}`;
+    }
 
     suratList.push({
-      id: `SK-SHEET-${idx + 1}-${Date.now()}`,
+      id: `SK-SHEET-${currentItemNum}-${idx}-${Date.now()}`,
       noAgenda: agendaNum,
-      noSurat: rawNoSurat || `${kodeKlasifikasi}/${String(idx + 1).padStart(3, '0')}/SMP.02/Konawe/2026`,
+      noSurat: rawNoSurat,
       kodeKlasifikasi,
-      tanggalSurat: formatDate(rawTglSurat),
-      tujuanSurat: rawTujuan || 'Instansi Terkait',
-      perihal: rawPerihal || 'Surat Dinas',
+      tanggalSurat: formattedTanggalSurat,
+      tujuanSurat: rawTujuan || '-',
+      perihal: rawPerihal || '-',
       sifat,
       lampiran: rawLampiran || '-',
       pengonsep: rawPengonsep || 'Tata Usaha',
       penandatangan: rawPenandatangan || 'Kepala Sekolah',
       nipPenandatangan: '-',
-      isiSuratRingkas: rawPerihal,
+      isiSuratRingkas: rawPerihal || '-',
       statusVerifikasi,
       statusDrive: 'Tersimpan',
       lampiranNama: 'Surat_Keluar_2026.pdf',
@@ -1398,25 +1709,34 @@ export const writeSuratKeluarToSheet = async (
     suratList,
     standardHeaders,
     (s: SuratKeluar, idx: number, headers: string[]) => {
-      const findIndex = (kws: string[]) =>
-        headers.findIndex((h) => kws.some((kw) => h.toLowerCase().includes(kw)));
+      const findIndex = (kws: string[], excluded: number[] = []) => {
+        for (const kw of kws) {
+          const idxFound = headers.findIndex((h, i) => {
+            if (excluded.includes(i)) return false;
+            const hl = (h || '').toLowerCase().trim();
+            return hl === kw || hl.includes(kw);
+          });
+          if (idxFound !== -1) return idxFound;
+        }
+        return -1;
+      };
 
-      const cNo = findIndex(['no.', 'nomor urut', 'no']);
-      const cAgenda = findIndex(['no. agenda', 'no agenda', 'agenda']);
-      const cKode = findIndex(['kode klasifikasi', 'kode surat', 'kode']);
-      const cNoSurat = findIndex(['nomor surat', 'no surat', 'no. surat']);
-      const cTglSurat = findIndex(['tanggal surat', 'tgl surat', 'tgl. surat']);
-      const cTujuan = findIndex(['tujuan surat', 'dikirim kepada', 'tujuan', 'kepada']);
-      const cPerihal = findIndex(['perihal', 'isi ringkas', 'tentang', 'hal', 'uraian']);
+      const cNoSurat = findIndex(['nomor surat', 'no. surat', 'no surat', 'no_surat']);
+      const cAgenda = findIndex(['no. agenda', 'nomor agenda', 'no agenda', 'agenda'], cNoSurat >= 0 ? [cNoSurat] : []);
+      const cNo = findIndex(['no.', 'nomor urut', 'no urut', 'no'], [cNoSurat, cAgenda].filter((x) => x >= 0));
+      const cKode = findIndex(['kode klasifikasi', 'kode surat', 'klasifikasi', 'kode'], [cNoSurat, cAgenda, cNo].filter((x) => x >= 0));
+      const cTglSurat = findIndex(['tanggal surat', 'tgl surat', 'tgl. surat', 'tanggal', 'tgl']);
+      const cTujuan = findIndex(['tujuan surat', 'dikirim kepada', 'kepada', 'tujuan', 'penerima']);
+      const cPerihal = findIndex(['perihal', 'isi ringkas', 'tentang', 'uraian', 'hal']);
       const cSifat = findIndex(['sifat']);
-      const cLampiran = findIndex(['lampiran']);
-      const cPengonsep = findIndex(['pengonsep', 'konseptor']);
+      const cLampiran = findIndex(['lampiran', 'berkas']);
+      const cPengonsep = findIndex(['pengonsep', 'konseptor', 'konsep']);
       const cPenandatangan = findIndex(['penandatangan', 'kepala sekolah', 'ttd']);
-      const cStatus = findIndex(['status verifikasi', 'status']);
+      const cStatus = findIndex(['status verifikasi', 'status', 'keterangan']);
 
       const rowValues = new Array(headers.length).fill('');
-      const setVal = (idx: number, fallbackIdx: number, val: any) => {
-        const target = idx >= 0 ? idx : (fallbackIdx < headers.length ? fallbackIdx : -1);
+      const setVal = (colIdx: number, fallbackIdx: number, val: any) => {
+        const target = colIdx >= 0 ? colIdx : (fallbackIdx < headers.length ? fallbackIdx : -1);
         if (target >= 0 && target < headers.length) {
           rowValues[target] = val !== undefined && val !== null ? val : '';
         }
@@ -1650,46 +1970,84 @@ export const parseKodeKlasifikasiFromRows = (rawRows: string[][]): KodeKlasifika
 
 /**
  * Fetches Kode Klasifikasi from sheet 'KODE NOMOR SURAT' in spreadsheet 'Nomor Surat'
+ * Uses caching & deduplication so quota is never exceeded on repeated renders/navigation.
  */
 export const fetchKodeKlasifikasiFromSheet = async (
   accessToken: string,
   spreadsheetId: string,
-  sheetNamePreference?: string
+  sheetNamePreference?: string,
+  forceRefresh: boolean = false
 ): Promise<KodeKlasifikasiSurat[]> => {
-  try {
-    const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-    
-    // Find the sheet that matches "KODE NOMOR SURAT" or "KODE SURAT" or "KLASIFIKASI"
-    let targetSheet = sheetNamePreference;
-    if (!targetSheet || !meta.sheetNames.includes(targetSheet)) {
-      targetSheet = meta.sheetNames.find((s) => {
-        const lower = s.toLowerCase().trim();
-        return (
-          lower === 'kode nomor surat' ||
-          lower.includes('kode nomor surat') ||
-          lower === 'kode surat' ||
-          lower.includes('kode surat') ||
-          lower.includes('klasifikasi') ||
-          lower.includes('kode')
-        );
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = kodeKlasifikasiCache.get(spreadsheetId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existingPromise = kodeKlasifikasiInFlight.get(spreadsheetId);
+    if (existingPromise) {
+      return existingPromise;
+    }
+  }
+
+  const run = (async (): Promise<KodeKlasifikasiSurat[]> => {
+    try {
+      const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId, forceRefresh);
+
+      // Find the sheet that matches "KODE NOMOR SURAT" or "KODE SURAT" or "KLASIFIKASI"
+      let targetSheet = sheetNamePreference && meta.sheetNames.includes(sheetNamePreference)
+        ? sheetNamePreference
+        : undefined;
+      if (!targetSheet) {
+        targetSheet = meta.sheetNames.find((s) => {
+          const lower = s.toLowerCase().trim();
+          return (
+            lower === 'kode nomor surat' ||
+            lower.includes('kode nomor surat') ||
+            lower === 'kode surat' ||
+            lower.includes('kode surat') ||
+            lower.includes('klasifikasi') ||
+            lower.includes('kode')
+          );
+        });
+      }
+
+      if (!targetSheet) {
+        kodeKlasifikasiCache.set(spreadsheetId, {
+          data: DEFAULT_KODE_KLASIFIKASI,
+          expiresAt: Date.now() + KODE_CACHE_TTL_MS,
+        });
+        return DEFAULT_KODE_KLASIFIKASI;
+      }
+
+      const rawRows = await readSheetData(accessToken, spreadsheetId, targetSheet);
+      if (!rawRows || rawRows.length === 0) {
+        kodeKlasifikasiCache.set(spreadsheetId, {
+          data: DEFAULT_KODE_KLASIFIKASI,
+          expiresAt: Date.now() + KODE_CACHE_TTL_MS,
+        });
+        return DEFAULT_KODE_KLASIFIKASI;
+      }
+
+      const codes = parseKodeKlasifikasiFromRows(rawRows);
+      const finalCodes = codes.length > 0 ? codes : DEFAULT_KODE_KLASIFIKASI;
+      kodeKlasifikasiCache.set(spreadsheetId, {
+        data: finalCodes,
+        expiresAt: Date.now() + KODE_CACHE_TTL_MS,
       });
+      return finalCodes;
+    } catch (error: any) {
+      console.warn('Kode Klasifikasi fallback to default (sheet read skipped/limited):', error?.message || error);
+      const stale = kodeKlasifikasiCache.get(spreadsheetId);
+      return stale?.data || DEFAULT_KODE_KLASIFIKASI;
     }
+  })();
 
-    if (!targetSheet) {
-      console.warn('Sheet KODE NOMOR SURAT not found in spreadsheet, returning default codes.');
-      return DEFAULT_KODE_KLASIFIKASI;
-    }
-
-    const rawRows = await readSheetData(accessToken, spreadsheetId, targetSheet);
-    if (!rawRows || rawRows.length === 0) {
-      return DEFAULT_KODE_KLASIFIKASI;
-    }
-
-    const codes = parseKodeKlasifikasiFromRows(rawRows);
-    return codes.length > 0 ? codes : DEFAULT_KODE_KLASIFIKASI;
-  } catch (error) {
-    console.error('Error fetching Kode Klasifikasi from sheet:', error);
-    return DEFAULT_KODE_KLASIFIKASI;
+  kodeKlasifikasiInFlight.set(spreadsheetId, run);
+  try {
+    return await run;
+  } finally {
+    kodeKlasifikasiInFlight.delete(spreadsheetId);
   }
 };
 
@@ -1735,55 +2093,124 @@ export const writeKodeKlasifikasiToSheet = async (
       return rowValues;
     }
   );
+  kodeKlasifikasiCache.delete(spreadsheetId);
 };
 
 /**
- * Search all accessible Google Spreadsheets in user's Drive with detailed sheet tabs
+ * Search accessible Google Spreadsheets in user's Drive.
+ * To respect the 60 read-requests/min Google Sheets API quota, files are first
+ * ranked using Drive API metadata only, and Sheets metadata is fetched only
+ * for the top relevant spreadsheets (with caching and deduplication).
  */
 export const searchAllDriveSpreadsheets = async (
-  accessToken: string
+  accessToken: string,
+  options?: { forceRefresh?: boolean; maxMetadataFetch?: number }
 ): Promise<{ id: string; name: string; folderName?: string; webViewLink?: string; sheetNames: string[] }[]> => {
-  const query = "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false";
-  const params = new URLSearchParams({
-    q: query,
-    fields: 'files(id, name, parents, modifiedTime, webViewLink)',
-    orderBy: 'modifiedTime desc',
-    pageSize: '50',
-  });
+  const tokenPrefix = accessToken.slice(-16);
+  const now = Date.now();
+  const maxMetadataFetch = options?.maxMetadataFetch ?? 10;
 
-  const response = await fetch(`${DRIVE_API_URL}/files?${params.toString()}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-
-  if (!response.ok) {
-    return [];
+  if (!options?.forceRefresh && allDriveSpreadsheetsCache && allDriveSpreadsheetsCache.tokenPrefix === tokenPrefix && allDriveSpreadsheetsCache.expiresAt > now) {
+    return allDriveSpreadsheetsCache.data;
   }
 
-  const data = await response.json();
-  const files = data.files || [];
+  if (!options?.forceRefresh && allDriveSpreadsheetsInFlight) {
+    return allDriveSpreadsheetsInFlight;
+  }
 
-  const results: { id: string; name: string; folderName?: string; webViewLink?: string; sheetNames: string[] }[] = [];
+  const run = (async () => {
+    const query = "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false";
+    const params = new URLSearchParams({
+      q: query,
+      fields: 'files(id, name, parents, modifiedTime, webViewLink)',
+      orderBy: 'modifiedTime desc',
+      pageSize: '40',
+    });
 
-  for (const file of files) {
-    try {
-      const meta = await getSpreadsheetMetadata(accessToken, file.id);
-      results.push({
-        id: file.id,
-        name: file.name,
-        webViewLink: file.webViewLink,
-        sheetNames: meta.sheetNames || [],
-      });
-    } catch {
-      results.push({
-        id: file.id,
-        name: file.name,
-        webViewLink: file.webViewLink,
-        sheetNames: [],
-      });
+    const response = await fetch(`${DRIVE_API_URL}/files?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!response.ok) {
+      return [];
     }
-  }
 
-  return results;
+    const data = await response.json();
+    const files: any[] = data.files || [];
+
+    const scoreFileByName = (name: string) => {
+      const nl = (name || '').toLowerCase();
+      let score = 0;
+      if (nl.includes('aplikasi tata usaha') || nl.includes('tata usaha')) score += 100;
+      if (nl === 'buku_agenda_surat_keluar' || nl === 'buku_agenda_surat_masuk') score += 95;
+      if (nl.includes('surat keluar') || nl.includes('surat masuk')) score += 80;
+      if (nl.includes('nomor surat') || nl.includes('no surat')) score += 75;
+      if (nl.includes('data guru') || nl.includes('data_guru') || nl.includes('ptk')) score += 70;
+      if (nl.includes('buku induk') || nl.includes('siswa') || nl.includes('alumni') || nl.includes('inventaris')) score += 65;
+      if (nl.includes('agenda') || nl.includes('sipedas') || nl.includes('surat')) score += 40;
+      return score;
+    };
+
+    const sortedFiles = [...files].sort((a, b) => scoreFileByName(b.name) - scoreFileByName(a.name));
+
+    const results: { id: string; name: string; folderName?: string; webViewLink?: string; sheetNames: string[] }[] = [];
+
+    for (let i = 0; i < sortedFiles.length; i++) {
+      const file = sortedFiles[i];
+      // Use already-cached metadata if available; otherwise only fetch up to maxMetadataFetch
+      const cachedMeta = metadataCache.get(file.id);
+      if (cachedMeta && cachedMeta.expiresAt > Date.now()) {
+        results.push({
+          id: file.id,
+          name: file.name,
+          webViewLink: file.webViewLink,
+          sheetNames: cachedMeta.data.sheetNames || [],
+        });
+        continue;
+      }
+
+      if (i < maxMetadataFetch) {
+        try {
+          const meta = await getSpreadsheetMetadata(accessToken, file.id);
+          results.push({
+            id: file.id,
+            name: file.name,
+            webViewLink: file.webViewLink,
+            sheetNames: meta.sheetNames || [],
+          });
+        } catch {
+          results.push({
+            id: file.id,
+            name: file.name,
+            webViewLink: file.webViewLink,
+            sheetNames: [],
+          });
+        }
+      } else {
+        results.push({
+          id: file.id,
+          name: file.name,
+          webViewLink: file.webViewLink,
+          sheetNames: [],
+        });
+      }
+    }
+
+    allDriveSpreadsheetsCache = {
+      tokenPrefix,
+      data: results,
+      expiresAt: Date.now() + ALL_SPREADSHEETS_CACHE_TTL_MS,
+    };
+
+    return results;
+  })();
+
+  allDriveSpreadsheetsInFlight = run;
+  try {
+    return await run;
+  } finally {
+    allDriveSpreadsheetsInFlight = null;
+  }
 };
 
 /**
@@ -2509,20 +2936,60 @@ export const findOrCreateSuratKeluarAgendaSheet = async (
   accessToken: string,
   initialSuratList: SuratKeluar[] = []
 ): Promise<{ spreadsheetId: string; webViewLink: string; folderId: string }> => {
-  // 1. Find or create folder 'TATA USAHA'
+  // 1. Find folder 'TATA USAHA' (prioritizing exact 'TATA USAHA' containing '02_SURAT_KELUAR')
   const tataUsahaQuery = "(name = 'TATA USAHA' or name = 'Tata Usaha') and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
   let tataUsahaId = '';
-  
-  const tuRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: tataUsahaQuery, fields: 'files(id)' }).toString()}`, {
+  let skFolderId = '';
+  let spreadsheetId = '';
+  let webViewLink = '';
+
+  const tuRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: tataUsahaQuery, fields: 'files(id, name)' }).toString()}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (tuRes.ok) {
     const tuData = await tuRes.json();
-    if (tuData.files && tuData.files.length > 0) {
-      tataUsahaId = tuData.files[0].id;
+    const candidates: Array<{ id: string; name: string }> = tuData.files || [];
+    // Sort exact 'TATA USAHA' before 'Tata Usaha'
+    candidates.sort((a, b) => (a.name === 'TATA USAHA' ? 0 : 1) - (b.name === 'TATA USAHA' ? 0 : 1));
+
+    for (const tu of candidates) {
+      const skQuery = `name = '02_SURAT_KELUAR' and '${tu.id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+      const skRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: skQuery, fields: 'files(id)' }).toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (skRes.ok) {
+        const skData = await skRes.json();
+        if (skData.files && skData.files.length > 0) {
+          for (const sub of skData.files) {
+            const sheetQuery = `mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'BUKU_AGENDA_SURAT_KELUAR' and '${sub.id}' in parents and trashed = false`;
+            const sheetRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: sheetQuery, fields: 'files(id, webViewLink)' }).toString()}`, {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+            if (sheetRes.ok) {
+              const sheetData = await sheetRes.json();
+              if (sheetData.files && sheetData.files.length > 0) {
+                tataUsahaId = tu.id;
+                skFolderId = sub.id;
+                spreadsheetId = sheetData.files[0].id;
+                webViewLink = sheetData.files[0].webViewLink || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+                break;
+              }
+            }
+          }
+          if (!skFolderId) {
+            tataUsahaId = tu.id;
+            skFolderId = skData.files[0].id;
+          }
+        }
+      }
+      if (spreadsheetId) break;
+    }
+
+    if (!tataUsahaId && candidates.length > 0) {
+      tataUsahaId = candidates[0].id;
     }
   }
-  
+
   if (!tataUsahaId) {
     const createTU = await fetch(`${DRIVE_API_URL}/files`, {
       method: 'POST',
@@ -2540,25 +3007,25 @@ export const findOrCreateSuratKeluarAgendaSheet = async (
       tataUsahaId = tuData.id;
     }
   }
-  
+
   if (!tataUsahaId) {
     throw new Error('Gagal menemukan atau membuat folder TATA USAHA di Google Drive.');
   }
 
   // 2. Find or create subfolder '02_SURAT_KELUAR' inside TATA USAHA
-  const skFolderQuery = `name = '02_SURAT_KELUAR' and '${tataUsahaId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-  let skFolderId = '';
-  
-  const skFolderRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: skFolderQuery, fields: 'files(id)' }).toString()}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (skFolderRes.ok) {
-    const skFolderData = await skFolderRes.json();
-    if (skFolderData.files && skFolderData.files.length > 0) {
-      skFolderId = skFolderData.files[0].id;
+  if (!skFolderId) {
+    const skFolderQuery = `name = '02_SURAT_KELUAR' and '${tataUsahaId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const skFolderRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: skFolderQuery, fields: 'files(id)' }).toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (skFolderRes.ok) {
+      const skFolderData = await skFolderRes.json();
+      if (skFolderData.files && skFolderData.files.length > 0) {
+        skFolderId = skFolderData.files[0].id;
+      }
     }
   }
-  
+
   if (!skFolderId) {
     const createSKFolder = await fetch(`${DRIVE_API_URL}/files`, {
       method: 'POST',
@@ -2577,24 +3044,23 @@ export const findOrCreateSuratKeluarAgendaSheet = async (
       skFolderId = skFolderData.id;
     }
   }
-  
+
   if (!skFolderId) {
     throw new Error('Gagal menemukan atau membuat subfolder TATA USAHA/02_SURAT_KELUAR di Google Drive.');
   }
 
   // 3. Find if spreadsheet "BUKU_AGENDA_SURAT_KELUAR" exists in '02_SURAT_KELUAR'
-  const sheetQuery = `mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'BUKU_AGENDA_SURAT_KELUAR' and '${skFolderId}' in parents and trashed = false`;
-  let spreadsheetId = '';
-  let webViewLink = '';
-
-  const sheetRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: sheetQuery, fields: 'files(id, webViewLink)' }).toString()}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (sheetRes.ok) {
-    const sheetData = await sheetRes.json();
-    if (sheetData.files && sheetData.files.length > 0) {
-      spreadsheetId = sheetData.files[0].id;
-      webViewLink = sheetData.files[0].webViewLink;
+  if (!spreadsheetId) {
+    const sheetQuery = `mimeType = 'application/vnd.google-apps.spreadsheet' and name = 'BUKU_AGENDA_SURAT_KELUAR' and '${skFolderId}' in parents and trashed = false`;
+    const sheetRes = await fetch(`${DRIVE_API_URL}/files?${new URLSearchParams({ q: sheetQuery, fields: 'files(id, webViewLink)' }).toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (sheetRes.ok) {
+      const sheetData = await sheetRes.json();
+      if (sheetData.files && sheetData.files.length > 0) {
+        spreadsheetId = sheetData.files[0].id;
+        webViewLink = sheetData.files[0].webViewLink || `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+      }
     }
   }
 

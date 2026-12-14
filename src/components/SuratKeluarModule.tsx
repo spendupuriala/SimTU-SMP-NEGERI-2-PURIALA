@@ -34,12 +34,10 @@ import {
 } from 'lucide-react';
 import { SuratKeluar, SifatSurat, IdentitasSekolah, KodeKlasifikasiSurat, GuruPTK } from '../types';
 import {
-  searchNomorSuratSpreadsheets,
   getSpreadsheetMetadata,
   readSheetData,
   parseSuratKeluarFromRows,
   writeSuratKeluarToSheet,
-  createNomorSuratSpreadsheetWith2026,
   fetchKodeKlasifikasiFromSheet,
   writeKodeKlasifikasiToSheet,
   DEFAULT_KODE_KLASIFIKASI,
@@ -196,35 +194,110 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     }
   };
 
-  // Auto-discover "Tata Usaha / Nomor Surat (sheet 2026)" spreadsheet when token changes
+  type ConnectedSpreadsheetInfo = {
+    id: string;
+    name: string;
+    folderName: string;
+    sheetName: string;
+    kodeSheetName?: string;
+    webViewLink?: string;
+  };
+
+  const isForbiddenSuratKeluarTab = (tabName: string) => {
+    const l = (tabName || '').toLowerCase();
+    return (
+      l.includes('masuk') ||
+      l.includes('inbox') ||
+      l.includes('kode nomor') ||
+      l.includes('kode_nomor') ||
+      l.includes('ptk') ||
+      l.includes('induk') ||
+      l.includes('alumni')
+    );
+  };
+
+  // Load strictly the official TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR file
+  const loadAvailableSpreadsheets = async (
+    token: string
+  ): Promise<SpreadsheetSearchResult[]> => {
+    try {
+      const target = await findOrCreateSuratKeluarAgendaSheet(token, suratList);
+      const meta = await getSpreadsheetMetadata(token, target.spreadsheetId).catch(() => ({
+        title: 'BUKU_AGENDA_SURAT_KELUAR',
+        sheetNames: ['2026', 'KODE NOMOR SURAT'],
+      }));
+      const officialFile: SpreadsheetSearchResult = {
+        id: target.spreadsheetId,
+        name: 'BUKU_AGENDA_SURAT_KELUAR',
+        folderName: 'TATA USAHA/02_SURAT_KELUAR',
+        folderId: target.folderId,
+        webViewLink: target.webViewLink,
+        sheetNames: meta.sheetNames && meta.sheetNames.length > 0 ? meta.sheetNames : ['2026', 'KODE NOMOR SURAT'],
+      };
+      setAvailableSpreadsheets([officialFile]);
+      return [officialFile];
+    } catch {
+      setAvailableSpreadsheets([]);
+      return [];
+    }
+  };
+
+  // Auto-connect strictly to TATA USAHA/02_SURAT_KELUAR -> BUKU_AGENDA_SURAT_KELUAR (Sheet 2026)
   useEffect(() => {
     if (googleToken && isGoogleConnected) {
       autoDetectSpreadsheet(googleToken);
     }
   }, [googleToken, isGoogleConnected]);
 
-  const autoDetectSpreadsheet = async (token: string) => {
+  const autoDetectSpreadsheet = async (token: string): Promise<ConnectedSpreadsheetInfo | null> => {
     try {
       setIsLoadingSheets(true);
-      // Automatically find or create the TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR spreadsheet
       const target = await findOrCreateSuratKeluarAgendaSheet(token, suratList);
-      
-      setConnectedSpreadsheet({
+      const meta = await getSpreadsheetMetadata(token, target.spreadsheetId).catch(() => ({
+        title: 'BUKU_AGENDA_SURAT_KELUAR',
+        sheetNames: ['2026', 'KODE NOMOR SURAT'],
+      }));
+
+      // Strictly target sheet '2026' on BUKU_AGENDA_SURAT_KELUAR
+      const exact2026 = (meta.sheetNames || []).find((s) => s.toLowerCase().trim() === '2026') || '2026';
+
+      const info: ConnectedSpreadsheetInfo = {
         id: target.spreadsheetId,
         name: 'BUKU_AGENDA_SURAT_KELUAR',
         folderName: 'TATA USAHA/02_SURAT_KELUAR',
-        sheetName: '2026',
+        sheetName: exact2026,
         kodeSheetName: 'KODE NOMOR SURAT',
         webViewLink: target.webViewLink,
-      });
-
-      // Also load classification codes from sheet "KODE NOMOR SURAT"
+      };
+      setConnectedSpreadsheet(info);
+      setAvailableSpreadsheets([
+        {
+          id: target.spreadsheetId,
+          name: 'BUKU_AGENDA_SURAT_KELUAR',
+          folderName: 'TATA USAHA/02_SURAT_KELUAR',
+          folderId: target.folderId,
+          webViewLink: target.webViewLink,
+          sheetNames: meta.sheetNames && meta.sheetNames.length > 0 ? meta.sheetNames : ['2026', 'KODE NOMOR SURAT'],
+        },
+      ]);
       loadKodeKlasifikasi(token, target.spreadsheetId);
+      return info;
     } catch (err: any) {
-      console.warn('Auto detect/create BUKU_AGENDA_SURAT_KELUAR error:', err);
+      console.warn('Auto connect BUKU_AGENDA_SURAT_KELUAR error:', err);
+      return null;
     } finally {
       setIsLoadingSheets(false);
     }
+  };
+
+  // Reads strictly from sheet '2026' using unbounded range 2026!A:L on BUKU_AGENDA_SURAT_KELUAR
+  const readSuratKeluarFromBestTab = async (
+    token: string,
+    spreadsheetId: string
+  ): Promise<{ usedTab: string; rawRows: string[][]; parsed: ParsedSheetSuratKeluar }> => {
+    const rawRows = await readSheetData(token, spreadsheetId, '2026!A:L');
+    const parsed = parseSuratKeluarFromRows(rawRows);
+    return { usedTab: '2026', rawRows, parsed };
   };
 
   // Explicit sync of classification codes from sheet "KODE NOMOR SURAT"
@@ -235,13 +308,14 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     }
 
     if (!connectedSpreadsheet?.id) {
+      await loadAvailableSpreadsheets(googleToken);
       setIsSpreadsheetPickerOpen(true);
       return;
     }
 
     try {
       setIsLoadingKode(true);
-      const codes = await fetchKodeKlasifikasiFromSheet(googleToken, connectedSpreadsheet.id, 'KODE NOMOR SURAT');
+      const codes = await fetchKodeKlasifikasiFromSheet(googleToken, connectedSpreadsheet.id, 'KODE NOMOR SURAT', true);
       if (codes && codes.length > 0) {
         updateKodeKlasifikasiList(codes);
         showNotification(
@@ -274,29 +348,45 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     }
   };
 
-  // Direct Replace All Data from Google Sheet "2026"
+  // Direct Replace All Data from BUKU_AGENDA_SURAT_KELUAR Sheet "2026"
   const handleDirectReplaceFromSheet = async () => {
     if (!googleToken) {
       if (onConnectGoogle) onConnectGoogle();
       return;
     }
 
-    if (!connectedSpreadsheet?.id) {
+    let target = connectedSpreadsheet;
+    if (!target?.id || target.name !== 'BUKU_AGENDA_SURAT_KELUAR') {
+      target = await autoDetectSpreadsheet(googleToken);
+    }
+
+    if (!target?.id) {
+      await loadAvailableSpreadsheets(googleToken);
       setIsSpreadsheetPickerOpen(true);
       return;
     }
 
     try {
       setIsLoadingSheets(true);
-      const rawRows = await readSheetData(googleToken, connectedSpreadsheet.id, connectedSpreadsheet.sheetName);
+      const { usedTab, rawRows, parsed } = await readSuratKeluarFromBestTab(
+        googleToken,
+        target.id
+      );
+
+      if (usedTab && usedTab !== target.sheetName) {
+        setConnectedSpreadsheet((prev) => (prev ? { ...prev, sheetName: usedTab } : prev));
+      }
+
       if (!rawRows || rawRows.length <= 1) {
-        showNotification(`Sheet "${connectedSpreadsheet.sheetName}" kosong atau hanya memiliki baris judul.`, 'info');
+        showNotification(`Sheet "${usedTab}" pada "${target.name}" kosong atau hanya memiliki baris judul.`, 'info');
         return;
       }
 
-      const parsed = parseSuratKeluarFromRows(rawRows);
       if (!parsed.suratList || parsed.suratList.length === 0) {
-        showNotification(`Tidak ada data surat keluar yang ditemukan pada sheet "${connectedSpreadsheet.sheetName}".`, 'error');
+        showNotification(
+          `Tidak ada data surat keluar yang valid ditemukan pada sheet "${usedTab}" (${target.name}).`,
+          'error'
+        );
         return;
       }
 
@@ -305,12 +395,12 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
       }
 
       showNotification(
-        `Sukses! Seluruh data diganti dengan ${parsed.suratList.length} data dari Folder Tata Usaha / ${connectedSpreadsheet.name} (Sheet "${connectedSpreadsheet.sheetName}").`,
+        `Sukses! Berhasil menarik ${parsed.suratList.length} data surat keluar dari TATA USAHA/02_SURAT_KELUAR/${target.name} (Sheet "${usedTab}").`,
         'success'
       );
     } catch (err: any) {
       console.error('Direct replace error:', err);
-      showNotification(`Gagal mengganti data: ${err.message}`, 'error');
+      showNotification(`Gagal menarik data dari sheet 2026: ${err.message}`, 'error');
     } finally {
       setIsLoadingSheets(false);
     }
@@ -327,33 +417,48 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     return () => window.removeEventListener('simtu-pull-data', handlePullEvent);
   }, [googleToken, connectedSpreadsheet, suratList]);
 
-  // Fetch / Import data with Preview from Google Sheets "2026"
+  // Fetch / Import data with Preview from BUKU_AGENDA_SURAT_KELUAR Sheet "2026"
   const handleFetchFromGoogleSheet = async () => {
     if (!googleToken) {
       if (onConnectGoogle) onConnectGoogle();
       return;
     }
 
-    if (!connectedSpreadsheet?.id) {
+    let target = connectedSpreadsheet;
+    if (!target?.id || target.name !== 'BUKU_AGENDA_SURAT_KELUAR') {
+      target = await autoDetectSpreadsheet(googleToken);
+    }
+
+    if (!target?.id) {
+      await loadAvailableSpreadsheets(googleToken);
       setIsSpreadsheetPickerOpen(true);
       return;
     }
 
     try {
       setIsLoadingSheets(true);
-      const rawRows = await readSheetData(googleToken, connectedSpreadsheet.id, connectedSpreadsheet.sheetName);
-      
-      if (!rawRows || rawRows.length <= 1) {
-        showNotification(`Sheet "${connectedSpreadsheet.sheetName}" kosong atau hanya memiliki judul kolom.`, 'info');
+      const { usedTab, rawRows, parsed } = await readSuratKeluarFromBestTab(
+        googleToken,
+        target.id
+      );
+
+      if (usedTab && usedTab !== target.sheetName) {
+        setConnectedSpreadsheet((prev) => (prev ? { ...prev, sheetName: usedTab } : prev));
+      }
+
+      if (!rawRows || rawRows.length <= 1 || !parsed.suratList || parsed.suratList.length === 0) {
+        showNotification(
+          `Sheet "${usedTab}" pada "${target.name}" kosong atau belum berisi data surat keluar.`,
+          'info'
+        );
         return;
       }
 
-      const parsed = parseSuratKeluarFromRows(rawRows);
       setParsedPreviewData(parsed);
       setIsImportPreviewOpen(true);
     } catch (err: any) {
       console.error('Fetch sheet error:', err);
-      showNotification(`Gagal membaca sheet ${connectedSpreadsheet.sheetName}: ${err.message}`, 'error');
+      showNotification(`Gagal membaca sheet "${target.sheetName}": ${err.message}`, 'error');
     } finally {
       setIsLoadingSheets(false);
     }
@@ -373,20 +478,26 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     setIsImportPreviewOpen(false);
     showNotification(
       mode === 'replace'
-        ? `Berhasil mengganti semua data dengan ${parsedPreviewData.suratList.length} surat dari Sheet "${connectedSpreadsheet?.sheetName}".`
-        : `Berhasil menggabungkan ${parsedPreviewData.suratList.length} surat baru dari Sheet "${connectedSpreadsheet?.sheetName}".`,
+        ? `Berhasil mengganti semua data dengan ${parsedPreviewData.suratList.length} surat dari Sheet "2026" (BUKU_AGENDA_SURAT_KELUAR).`
+        : `Berhasil menggabungkan ${parsedPreviewData.suratList.length} surat baru dari Sheet "2026" (BUKU_AGENDA_SURAT_KELUAR).`,
       'success'
     );
   };
 
-  // Sync / Write current local state to Google Sheets "2026"
+  // Sync / Write current local state strictly to BUKU_AGENDA_SURAT_KELUAR Sheet "2026"
   const handleSyncToGoogleSheet = async () => {
     if (!googleToken) {
       if (onConnectGoogle) onConnectGoogle();
       return;
     }
 
-    if (!connectedSpreadsheet?.id) {
+    let target = connectedSpreadsheet;
+    if (!target?.id || target.name !== 'BUKU_AGENDA_SURAT_KELUAR') {
+      target = await autoDetectSpreadsheet(googleToken);
+    }
+
+    if (!target?.id) {
+      await loadAvailableSpreadsheets(googleToken);
       setIsSpreadsheetPickerOpen(true);
       return;
     }
@@ -395,12 +506,12 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
       setIsSyncingToSheet(true);
       await writeSuratKeluarToSheet(
         googleToken,
-        connectedSpreadsheet.id,
+        target.id,
         suratList,
-        connectedSpreadsheet.sheetName || '2026'
+        '2026'
       );
       showNotification(
-        `Berhasil menyinkronkan ${suratList.length} surat keluar ke sheet "${connectedSpreadsheet.sheetName}" di Google Drive!`,
+        `Berhasil menyinkronkan ${suratList.length} surat keluar ke TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR (Sheet "2026")!`,
         'success'
       );
     } catch (err: any) {
@@ -411,7 +522,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
     }
   };
 
-  // Create new Spreadsheet template in folder 'TATA USAHA/02_SURAT_KELUAR'
+  // Create/ensure official spreadsheet in folder 'TATA USAHA/02_SURAT_KELUAR'
   const handleCreateNewNomorSuratSheet = async () => {
     if (!googleToken) {
       if (onConnectGoogle) onConnectGoogle();
@@ -426,48 +537,45 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
         name: 'BUKU_AGENDA_SURAT_KELUAR',
         folderName: 'TATA USAHA/02_SURAT_KELUAR',
         sheetName: '2026',
+        kodeSheetName: 'KODE NOMOR SURAT',
         webViewLink: res.webViewLink,
       });
+      await loadAvailableSpreadsheets(googleToken);
       showNotification(
-        `File spreadsheet "BUKU_AGENDA_SURAT_KELUAR" dengan sheet "2026" berhasil disiapkan di folder TATA USAHA/02_SURAT_KELUAR!`,
+        `Terhubung ke TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR (Sheet "2026")!`,
         'success'
       );
       setIsSpreadsheetPickerOpen(false);
     } catch (err: any) {
       console.error('Create sheet error:', err);
-      showNotification(`Gagal membuat spreadsheet: ${err.message}`, 'error');
+      showNotification(`Gagal menyiapkan spreadsheet: ${err.message}`, 'error');
     } finally {
       setIsLoadingSheets(false);
     }
   };
 
-  // Select spreadsheet from picker list
+  // Connect strictly to official BUKU_AGENDA_SURAT_KELUAR Sheet 2026
   const handleSelectSpreadsheet = async (file: SpreadsheetSearchResult) => {
     if (!googleToken) return;
     try {
       setIsLoadingSheets(true);
-      const meta = await getSpreadsheetMetadata(googleToken, file.id);
-      
-      // Determine best sheet name: '2026', or 'SURAT KELUAR', or first sheet
-      let chosenSheet = meta.sheetNames.find((s) => s.trim() === '2026');
-      if (!chosenSheet) {
-        chosenSheet = meta.sheetNames.find((s) => s.toLowerCase().includes('2026')) || meta.sheetNames[0] || '2026';
-      }
+      const target = await findOrCreateSuratKeluarAgendaSheet(googleToken, suratList);
+      const chosenSheet = '2026';
 
       setConnectedSpreadsheet({
-        id: file.id,
-        name: file.name,
-        folderName: file.folderName || 'Tata Usaha',
+        id: target.spreadsheetId || file.id,
+        name: 'BUKU_AGENDA_SURAT_KELUAR',
+        folderName: 'TATA USAHA/02_SURAT_KELUAR',
         sheetName: chosenSheet,
         kodeSheetName: 'KODE NOMOR SURAT',
-        webViewLink: file.webViewLink || `https://docs.google.com/spreadsheets/d/${file.id}/edit`,
+        webViewLink: target.webViewLink || file.webViewLink,
       });
 
       // Load classification codes from sheet "KODE NOMOR SURAT"
-      loadKodeKlasifikasi(googleToken, file.id);
+      loadKodeKlasifikasi(googleToken, target.spreadsheetId || file.id);
 
       setIsSpreadsheetPickerOpen(false);
-      showNotification(`Terhubung ke file "${file.name}" (Sheet: ${chosenSheet} & KODE NOMOR SURAT)`, 'success');
+      showNotification(`Terhubung ke TATA USAHA/02_SURAT_KELUAR / BUKU_AGENDA_SURAT_KELUAR (Sheet: 2026)`, 'success');
     } catch (err: any) {
       showNotification(`Gagal membaca struktur file: ${err.message}`, 'error');
     } finally {
@@ -647,7 +755,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
               </span>
               <span className="bg-slate-800 text-slate-300 text-[10px] font-mono px-2 py-0.5 rounded-full flex items-center gap-1">
                 <Folder className="w-3 h-3 text-amber-400" />
-                <span>Tata Usaha / Nomor Surat</span>
+                <span>TATA USAHA/02_SURAT_KELUAR / BUKU_AGENDA_SURAT_KELUAR</span>
               </span>
               <span className="bg-emerald-900/60 text-emerald-200 text-[10px] font-mono px-2 py-0.5 rounded-full border border-emerald-500/30">
                 Sheet: <strong>2026</strong>
@@ -660,7 +768,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
             </h3>
 
             <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-              Terkoneksi langsung ke spreadsheet <strong>Nomor Surat</strong> di folder <strong>Tata Usaha</strong>. Data agenda surat diambil dari sheet <strong>2026</strong> dan referensi kode klasifikasi surat diambil dari sheet <strong>KODE NOMOR SURAT</strong>.
+              Terkoneksi khusus ke folder <strong>TATA USAHA/02_SURAT_KELUAR</strong>, file <strong>BUKU_AGENDA_SURAT_KELUAR</strong>, sheet <strong>2026</strong> (range penuh 2026!A:L) dan referensi kode klasifikasi surat dari sheet <strong>KODE NOMOR SURAT</strong>.
             </p>
           </div>
 
@@ -675,14 +783,14 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                   }}
                   disabled={isLoadingSheets}
                   className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-bold py-2 px-3.5 rounded-xl shadow transition flex items-center gap-1.5 border border-emerald-400/30"
-                  title="Ganti seluruh data lokal surat keluar dengan data pada sheet 2026"
+                  title={`Ganti seluruh data lokal surat keluar dengan data pada sheet ${connectedSpreadsheet?.sheetName || '2026'}`}
                 >
                   {isLoadingSheets ? (
                     <RotateCw className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <RefreshCw className="w-3.5 h-3.5" />
                   )}
-                  <span>Ganti Semua Data (Sheet 2026)</span>
+                  <span>Ganti Semua Data (Sheet {connectedSpreadsheet?.sheetName || '2026'})</span>
                 </button>
 
                 {/* Sync Kode Klasifikasi button */}
@@ -705,10 +813,10 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                   onClick={handleFetchFromGoogleSheet}
                   disabled={isLoadingSheets}
                   className="bg-slate-800/90 hover:bg-slate-700 active:scale-95 text-slate-200 text-xs font-semibold py-2 px-3 rounded-xl border border-slate-700 transition flex items-center gap-1.5"
-                  title="Pratinjau data dari Google Sheets sebelum diimpor"
+                  title={`Tarik & pratinjau data dari sheet ${connectedSpreadsheet?.sheetName || '2026'} sebelum diimpor`}
                 >
                   <DownloadCloud className="w-3.5 h-3.5" />
-                  <span>Tarik Data</span>
+                  <span>Tarik Data dari Sheet</span>
                 </button>
 
                 {/* Send / Write to Sheet */}
@@ -741,9 +849,13 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
 
                 {/* Picker / Switch file */}
                 <button
-                  onClick={() => {
-                    if (googleToken) autoDetectSpreadsheet(googleToken);
+                  onClick={async () => {
                     setIsSpreadsheetPickerOpen(true);
+                    if (googleToken) {
+                      setIsLoadingSheets(true);
+                      await loadAvailableSpreadsheets(googleToken).catch(() => []);
+                      setIsLoadingSheets(false);
+                    }
                   }}
                   className="text-xs text-slate-400 hover:text-slate-200 underline px-1 py-1"
                 >
@@ -822,9 +934,10 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
           {/* Quick Direct Replace Button */}
           <button
             onClick={() => {
+              const targetTabLabel = connectedSpreadsheet?.sheetName || '2026';
               if (
                 confirm(
-                  'Apakah Anda yakin ingin MENGGANTI SEMUA data surat keluar lokal saat ini dengan data dari sheet "2026" di Google Drive?'
+                  `Apakah Anda yakin ingin MENGGANTI SEMUA data surat keluar lokal saat ini dengan data dari sheet "${targetTabLabel}" di Google Drive?`
                 )
               ) {
                 handleDirectReplaceFromSheet();
@@ -832,10 +945,10 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
             }}
             disabled={isLoadingSheets}
             className="bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white text-xs font-bold py-2 px-3.5 rounded-lg shadow-sm transition flex items-center gap-1.5 border border-emerald-600"
-            title="Ganti seluruh data surat keluar saat ini dengan data terbaru pada sheet 2026"
+            title={`Ganti seluruh data surat keluar saat ini dengan data terbaru pada sheet ${connectedSpreadsheet?.sheetName || '2026'}`}
           >
             {isLoadingSheets ? <RotateCw className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>Ganti Semua Data (Sheet 2026)</span>
+            <span>Ganti Semua Data (Sheet {connectedSpreadsheet?.sheetName || '2026'})</span>
           </button>
 
           {/* View mode toggle */}
@@ -944,7 +1057,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600" />
               <span className="font-bold text-slate-800">
-                Lembar Kerja: <code>Nomor Surat / 2026</code>
+                Lembar Kerja: <code>BUKU_AGENDA_SURAT_KELUAR / 2026</code>
               </span>
               <span className="text-slate-400">|</span>
               <span className="text-slate-500 text-[11px]">Format Buku Agenda Surat Keluar Kedinasan</span>
@@ -1447,7 +1560,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                   <span>Pratinjau Data Google Sheet: {connectedSpreadsheet?.sheetName || '2026'}</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Ditemukan <strong>{parsedPreviewData.suratList.length}</strong> baris data surat keluar yang siap diimpor ke SIPEDAS.
+                  Sumber: <strong>{connectedSpreadsheet?.name || 'Spreadsheet'}</strong> • Ditemukan <strong>{parsedPreviewData.suratList.length}</strong> baris data surat keluar yang siap diimpor ke SIPEDAS.
                 </p>
               </div>
               <button
@@ -1528,10 +1641,10 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
               <div>
                 <h3 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
                   <Folder className="w-5 h-5 text-amber-500" />
-                  <span>Pilih Spreadsheet di Google Drive</span>
+                  <span>Koneksi File Resmi Surat Keluar (Google Drive)</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Folder: <strong>Tata Usaha</strong> / Berkas: <strong>Nomor Surat</strong>
+                  Folder: <strong>TATA USAHA/02_SURAT_KELUAR</strong> • File: <strong>BUKU_AGENDA_SURAT_KELUAR</strong> • Sheet: <strong>2026</strong>
                 </p>
               </div>
               <button
@@ -1546,15 +1659,20 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-bold">Direktori Resmi Tata Usaha:</span> Sistem otomatis mencari berkas <strong>"Nomor Surat"</strong> di dalam folder <strong>"Tata Usaha"</strong> dengan tab lembar kerja <strong>"2026"</strong>.
+                  <span className="font-bold">Sumber Resmi Terkunci:</span> Menu Surat Keluar terhubung secara eksklusif ke folder <strong>TATA USAHA/02_SURAT_KELUAR</strong>, file <strong>BUKU_AGENDA_SURAT_KELUAR</strong>, sheet <strong>2026</strong> (bukan file lain).
                 </div>
               </div>
 
-              {availableSpreadsheets.length === 0 ? (
+              {isLoadingSheets && availableSpreadsheets.length === 0 ? (
+                <div className="text-center py-8 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-500 flex flex-col items-center gap-2">
+                  <RotateCw className="w-6 h-6 animate-spin text-emerald-600" />
+                  <span>Memuat daftar spreadsheet dari Google Drive...</span>
+                </div>
+              ) : availableSpreadsheets.length === 0 ? (
                 <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200 space-y-3">
                   <FileSpreadsheet className="w-10 h-10 text-slate-400 mx-auto" />
                   <div className="text-xs text-slate-600 font-semibold">
-                    Belum ditemukan spreadsheet "Nomor Surat" di Google Drive Anda.
+                    Belum ditemukan spreadsheet Surat Keluar di Google Drive Anda.
                   </div>
                   <button
                     onClick={handleCreateNewNomorSuratSheet}
@@ -1562,29 +1680,29 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-4 rounded-xl shadow transition inline-flex items-center gap-2"
                   >
                     {isLoadingSheets ? <RotateCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                    <span>Buat Folder & Spreadsheet Nomor Surat (2026) Otomatis</span>
+                    <span>Buat Folder & Spreadsheet Surat Keluar Otomatis</span>
                   </button>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="text-xs font-bold text-slate-700">Pilih Berkas yang Tersedia:</div>
+                  <div className="text-xs font-bold text-slate-700">Pilih Berkas yang Tersedia ({availableSpreadsheets.length} file):</div>
                   {availableSpreadsheets.map((file) => (
                     <div
                       key={file.id}
                       onClick={() => handleSelectSpreadsheet(file)}
-                      className={`p-3.5 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                      className={`p-3.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
                         connectedSpreadsheet?.id === file.id
                           ? 'bg-emerald-50 border-emerald-500 shadow-xs'
                           : 'bg-white hover:bg-slate-50 border-slate-200'
                       }`}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="p-2 bg-emerald-100 text-emerald-700 rounded-lg">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-2 bg-emerald-100 text-emerald-700 rounded-lg shrink-0">
                           <FileSpreadsheet className="w-5 h-5" />
                         </div>
-                        <div>
-                          <div className="font-bold text-xs text-slate-900 flex items-center gap-2">
-                            <span>{file.name}</span>
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
+                            <span className="truncate">{file.name}</span>
                             {connectedSpreadsheet?.id === file.id && (
                               <span className="bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.2 rounded">
                                 Terpilih
@@ -1594,9 +1712,28 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                           <div className="text-[10px] text-slate-500 mt-0.5">
                             Folder: <strong>{file.folderName || 'Drive Saya'}</strong>
                           </div>
+                          {file.sheetNames && file.sheetNames.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {file.sheetNames.map((tab) => {
+                                const isSKTab = !isForbiddenSuratKeluarTab(tab) && (tab.toLowerCase().includes('keluar') || tab.trim() === '2026' || tab.toLowerCase().includes('agenda'));
+                                return (
+                                  <span
+                                    key={tab}
+                                    className={`text-[9px] px-1.5 py-0.5 rounded font-mono border ${
+                                      isSKTab
+                                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  >
+                                    {tab}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <button className="text-xs font-bold text-emerald-700 hover:underline">
+                      <button className="text-xs font-bold text-emerald-700 hover:underline shrink-0">
                         Gunakan File Ini
                       </button>
                     </div>
@@ -1609,7 +1746,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                       className="text-xs text-emerald-700 hover:text-emerald-800 font-bold flex items-center gap-1.5"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Buat File Nomor Surat Baru di Folder Tata Usaha</span>
+                      <span>Pastikan / Muat Ulang BUKU_AGENDA_SURAT_KELUAR (Sheet 2026)</span>
                     </button>
                   </div>
                 </div>
@@ -1751,7 +1888,7 @@ export const SuratKeluarModule: React.FC<SuratKeluarModuleProps> = ({
                     <span>Kamus Kode Klasifikasi Surat Dinas</span>
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    Sumber data: Google Drive / Folder <strong>Tata Usaha</strong> / File <strong>Nomor Surat</strong> / Sheet <strong>KODE NOMOR SURAT</strong>
+                    Sumber data: Google Drive / Folder <strong>TATA USAHA/02_SURAT_KELUAR</strong> / File <strong>BUKU_AGENDA_SURAT_KELUAR</strong> / Sheet <strong>KODE NOMOR SURAT</strong>
                   </p>
                 </div>
                 <button

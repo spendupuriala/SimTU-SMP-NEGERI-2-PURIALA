@@ -27,6 +27,7 @@ import {
   parseSiswaFromRows,
   parseAlumniFromRows,
   searchAllDriveSpreadsheets,
+  findOrCreateSuratKeluarAgendaSheet,
 } from './googleSheets';
 import { invalidateGoogleAuth } from './googleAuth';
 import {
@@ -420,36 +421,22 @@ export const runCentralSync = async (
       }
     }
 
-    // B. SURAT KELUAR (Read from Sheet if found)
+    // B. SURAT KELUAR (Strictly locked to TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR sheet 2026)
     let foundSuratKeluarSheet = false;
-    const sortedSpreadsheetsForSK = [...driveSpreadsheets].sort((a, b) => {
-      const aIsTarget = a.name === 'BUKU_AGENDA_SURAT_KELUAR';
-      const bIsTarget = b.name === 'BUKU_AGENDA_SURAT_KELUAR';
-      if (aIsTarget && !bIsTarget) return -1;
-      if (!aIsTarget && bIsTarget) return 1;
-      return 0;
-    });
-
-    for (const ss of sortedSpreadsheetsForSK) {
-      const tabName = findTab(ss.sheetNames || [], ['2026', 'SURAT KELUAR', 'Surat Keluar', 'Register', 'Buku Agenda', 'Nomor Surat', 'REGISTER']);
-      if (tabName) {
-        try {
-          const rawRows = await readSheetData(accessToken, ss.id, tabName);
-          const parsed = parseSuratKeluarFromRows(rawRows);
-          if (parsed.suratList && parsed.suratList.length > 0) {
-            // Real Sheet Data found! Replace state with real data from Google Sheet
-            workingState.suratKeluar = parsed.suratList;
-            foundSuratKeluarSheet = true;
-            moduleSources.suratKeluar = {
-              pulled: parsed.suratList.length,
-              source: `Google Sheet "${ss.name}" [Tab: ${tabName}]`,
-            };
-            break;
-          }
-        } catch (e) {
-          console.warn(`Failed reading Surat Keluar sheet ${ss.name}:`, e);
-        }
+    try {
+      const skAgenda = await findOrCreateSuratKeluarAgendaSheet(accessToken);
+      const rawRows = await readSheetData(accessToken, skAgenda.spreadsheetId, '2026!A:L');
+      const parsed = parseSuratKeluarFromRows(rawRows);
+      if (parsed.suratList && parsed.suratList.length > 0) {
+        workingState.suratKeluar = parsed.suratList;
+        foundSuratKeluarSheet = true;
+        moduleSources.suratKeluar = {
+          pulled: parsed.suratList.length,
+          source: 'Google Sheet "TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR" [Tab: 2026]',
+        };
       }
+    } catch (e) {
+      console.warn('Failed reading TATA USAHA/02_SURAT_KELUAR/BUKU_AGENDA_SURAT_KELUAR [2026]:', e);
     }
 
     // C. DATA GURU & PTK (Read from Sheet "Data Guru & PTK" first)
